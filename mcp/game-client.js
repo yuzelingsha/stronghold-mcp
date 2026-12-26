@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
+import { attachVersionReady, versionLoader } from './version.js';
 
 const WS_OPEN = 1;
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -116,6 +117,8 @@ export class StrongholdClient extends EventEmitter {
     this.attackRangeGrid = null;
     /** Set by mcp/recorder.js when this seat keeps a local match log. */
     this.recorder = null;
+    this.loadVersion = versionLoader(this, options);
+    attachVersionReady(this);
   }
 
   get connected() {
@@ -125,8 +128,8 @@ export class StrongholdClient extends EventEmitter {
   async connect(name = null) {
     if (name != null) this.name = String(name);
     this.keepOnline = true;
-    if (this.connected) return redactWelcome(this.welcome);
     if (this.connectPromise) return this.connectPromise;
+    if (this.connected) return redactWelcome(this.welcome);
 
     this.connectPromise = this._connect();
     try {
@@ -176,9 +179,9 @@ export class StrongholdClient extends EventEmitter {
       this.playerId = welcome.playerId || null;
       this.sessionToken = welcome.token || this.sessionToken;
       this.last.welcome = welcome;
+      if (welcome.resumed) await this._waitForReplay();
       this.reconnectAttempt = 0;
       this._startHeartbeat(ws);
-      this.emit('welcome', welcome);
       return redactWelcome(welcome);
     } catch (error) {
       try { ws.close(); } catch { /* ignore */ }
@@ -194,7 +197,9 @@ export class StrongholdClient extends EventEmitter {
       const onOpen = () => {
         clearTimeout(timer);
         ws.removeListener('error', onError);
-        ws.on('message', (data, isBinary) => this._onMessage(data, isBinary));
+        ws.on('message', (data, isBinary) => {
+          if (ws === this.ws) this._onMessage(data, isBinary);
+        });
         ws.on('error', (error) => {
           if (ws !== this.ws) return;
           this.lastError = error instanceof Error ? error.message : String(error);
@@ -249,6 +254,13 @@ export class StrongholdClient extends EventEmitter {
     return this._getAuthCookie();
   }
 
+  // The server sends welcome before replaying the room. Its reply to a subsequent
+  // ping follows that replay, even if the resumed player's room no longer exists.
+  _waitForReplay() {
+    return this._requestFrame({ t: 'ping', c: Date.now(), rid: this._nextRid() },
+      { resolveTypes: new Set(['pong']), label: 'session replay' });
+  }
+
   async rename(name) {
     await this.connect();
     this._clearCachedFrames();
@@ -262,6 +274,7 @@ export class StrongholdClient extends EventEmitter {
     this.playerId = welcome.playerId || this.playerId;
     this.sessionToken = welcome.token || this.sessionToken;
     this.last.welcome = welcome;
+    await this._waitForReplay();
     return redactWelcome(welcome);
   }
 
@@ -274,6 +287,17 @@ export class StrongholdClient extends EventEmitter {
     const data = asPlainObject(fields);
     if (t === 'hello') return this.rename(data.name || this.name);
     await this.connect();
+    if (['room.start', 'room.loadout', 'room.diy', 'room.ownership', 'room.skins'].includes(t)
+      || (t === 'room.ready' && data.ready)) {
+      const socket = this.ws;
+      const room = this.last['room.state'];
+      await this.ensureRoomContent();
+      const now = this.last['room.state'];
+      if (socket !== this.ws || room?.code !== now?.code || room?.content?.cs !== now?.content?.cs) {
+        throw new Error('Room changed while waiting for content. Observe again.');
+      }
+    }
+    options.beforeSend?.();
     const noReply = options.waitForReply === false || FIRE_AND_FORGET.has(t);
     const rid = noReply ? null : this._nextRid();
     const frame = { ...data, t, ...(rid == null ? {} : { rid }) };
@@ -281,8 +305,9 @@ export class StrongholdClient extends EventEmitter {
       this._send(frame);
       return { sent: true, type: t };
     }
-    const reply = await this._requestFrame(frame, { resolveTypes: new Set(['ok']), label: t, timeoutMs: options.timeoutMs });
+    const reply = await this._requestFrame(frame, { resolveTypes: new Set([t === 'ping' ? 'pong' : 'ok']), label: t, timeoutMs: options.timeoutMs });
     if (LEAVES_ROOM.has(t)) this._clearRoomFrames();
+    if (t === 'g.peek' && !data.open) delete this.last['m.peek'];
     return { sent: true, type: t, reply };
   }
 
@@ -313,6 +338,7 @@ export class StrongholdClient extends EventEmitter {
         hasSessionToken: !!this.sessionToken,
         reconnecting: this.keepOnline && !this.connected,
         lastError: this.lastError,
+        ...(this.contentError ? { contentError: this.contentError } : {}),
         // null = nothing has arrived since the last hello. A large age means the seat is quiet (a
         // finished match, a dropped socket), not that the match is paused.
         framesAgeMs: this.framesAt == null ? null : Date.now() - this.framesAt,
@@ -475,6 +501,12 @@ export class StrongholdClient extends EventEmitter {
       this.last.welcome = msg;
     }
     if (msg.t === 'room.closed') this._clearRoomFrames();
+    if (msg.t === 'm.public' && (msg.round !== this.last['m.public']?.round || msg.phase !== this.last['m.public']?.phase)) {
+      delete this.last['m.peek'];
+    }
+    if (msg.t === 'm.peek' && msg.seat != null) {
+      msg = { t: msg.t, seq: msg.seq, ops: { ...this.last['m.peek']?.ops, [msg.seat]: msg.ops } };
+    }
     // A scout ends when battle fields come up: the screen returns to the player's own field.
     if (msg.t === 'm.public' && msg.fields?.length && this.last['m.field']?.prep) delete this.last['m.field'];
     this.last[msg.t] = msg;
@@ -484,17 +516,11 @@ export class StrongholdClient extends EventEmitter {
 
     const rid = msg.rid;
     const pending = rid == null ? null : this.pending.get(rid);
-    if (pending && pending.resolveTypes.has(msg.t)) {
+    if (pending && (msg.t === 'error' || pending.resolveTypes.has(msg.t))) {
       clearTimeout(pending.timer);
       this.pending.delete(rid);
-      if (msg.t === 'error') pending.reject(new Error(msg.detail || msg.msg || msg.code || 'Stronghold request failed'));
+      if (msg.t === 'error') pending.reject(Object.assign(new Error(msg.detail || msg.msg || msg.code || 'Stronghold request failed'), { serverCode: msg.code }));
       else pending.resolve(msg);
-      return;
-    }
-    if (pending && msg.t === 'error') {
-      clearTimeout(pending.timer);
-      this.pending.delete(rid);
-      pending.reject(new Error(msg.detail || msg.msg || msg.code || 'Stronghold request failed'));
       return;
     }
     if (!['welcome', 'ok', 'error', 'pong'].includes(msg.t)) this._pushEvent(msg);
@@ -549,7 +575,7 @@ const LEAVES_ROOM = new Set(['room.leave', 'g.leave']);
 const MESSAGE_FRAMES = new Set(['m.toast', 'm.ticker', 'm.emote', 'room.closed']);
 
 /** The frames where only the newest matters, per type or per type and field. */
-const STATE_PER_TYPE = new Set(['m.public', 'm.private', 'room.state', 'b.pool']);
+const STATE_PER_TYPE = new Set(['m.public', 'm.private', 'room.state', 'b.pool', 'm.peek']);
 const STATE_PER_FIELD = new Set(['m.field', 'b.snap']);
 
 function stateKey(msg) {

@@ -4,7 +4,7 @@
 
 Built on **[Stronghold Protocol: Alliance](https://github.com/sganggs/Stronghold-Protocol)** (sganggs/Stronghold-Protocol, GPL-3.0-or-later), an unofficial
 fan-made multiplayer web remake of the *Arknights* "Stronghold Protocol: Alliance" mode. This project gives AI agents
-access to its server; it targets 0.3.x.
+access to its server, including the official multi-version rooms in 0.4.x.
 
 Two parts, installed independently:
 
@@ -24,7 +24,7 @@ browser's. The plugin only reads files the server already serves to browsers.
 | | |
 |---|---|
 | Project | [Stronghold Protocol: Alliance](https://github.com/sganggs/Stronghold-Protocol) by the Stronghold-Protocol contributors |
-| Supported versions | 0.3.x (plugin manifest `"app": ">=0.3.0 <0.4.0"`; developed and verified on 0.3.1) |
+| Supported versions | 0.3.x base data and 0.4.x official versions including V3_1 and V3_1_1 |
 | License | code GPL-3.0-or-later; *Arknights* assets and data belong to their owners, see the upstream [NOTICE.md](https://github.com/sganggs/Stronghold-Protocol/blob/master/NOTICE.md) |
 
 What this project uses from upstream: its client protocol (every message the MCP sends is a browser protocol message),
@@ -81,9 +81,11 @@ python3 -m unittest discover -s python/tests -t python
 | `stronghold_guide` | The game tutorial (numbers from the server's own `config.json`) and reference pages for this match, read on demand: without `ids` it returns a table of contents |
 | `stronghold_lookup` | One game-data record by id: operator, item, enemy, token, band, bond |
 | `stronghold_action` / `stronghold_protocol` | Send any protocol action / list actions and fields |
+| `stronghold_action_batch` | Use the latest PREP observation's `rev` with 1–16 explicit actions. Check each step and observe again after a stop. |
+| `stronghold_review` | Review the most recent match using its own version |
 | `stronghold_connect` / `stronghold_disconnect` / `stronghold_state` / `stronghold_wait_event` | Session, raw frames, events |
 
-`STRONGHOLD_MCP_TOOLS=full` adds one convenience tool per action (62 tools in total).
+`STRONGHOLD_MCP_TOOLS=full` adds one convenience tool per action.
 `MCP_TRANSPORT=http` serves Streamable HTTP at `/mcp` behind Basic Auth; see [docs/deploy.md](docs/deploy.md).
 
 ### Prompt layout and caching

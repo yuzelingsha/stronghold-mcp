@@ -16,7 +16,8 @@
  * agent can ask for a chapter directly. It explains the game; the choices stay with the agent.
  */
 import { BOND_MECHANICS, CHAPTERS, EMOTES } from './guide-notes.js';
-import { disabledBondSets } from './observation.js';
+import { allowedBands, disabledBondSets } from './observation.js';
+import { selectedVersion } from './version.js';
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const obj = (value) => (isObject(value) ? value : {});
@@ -169,7 +170,7 @@ function bondSection(data, bondId, banned) {
   };
   const scalers = bondScalers(data, bondId, banned);
   if (scalers.length) section.scalers = scalers;
-  if (BOND_MECHANICS[bondId]) section.mechanics = BOND_MECHANICS[bondId];
+  if (!data.config?.version && BOND_MECHANICS[bondId]) section.mechanics = BOND_MECHANICS[bondId];
   return section;
 }
 
@@ -177,6 +178,8 @@ function bandSection(data, bandId, disabled) {
   const band = data.bands?.[bandId];
   if (!band) return null;
   const section = { id: `band.${bandId}`, title: `策略：${band.name}`, lp: band.totalHp ?? null, effect: band.effectName ?? null, desc: band.desc ?? null };
+  if (band.skills?.length) section.commands = band.skills.map(({ effectId, type, cost, desc, targetTip, next, unlockType, unlockParam }) =>
+    ({ effectId, type, cost, desc, targetTip, next, unlockType, unlockParam }));
   const off = list(band.bondIds).filter((id) => disabled.has(id)).map((id) => data.bonds?.[id]?.name ?? id);
   if (off.length) section.off_bonds = off;
   return section;
@@ -233,18 +236,10 @@ function visibleBonds(data, priv) {
 
 const genericSection = (data, banned) => ({ id: 'bonds.generic', title: GENERIC_TITLE, stackers: genericStackers(data, banned) });
 
-/** The bands a mode type offers (bands.json modeTypeList; room.mode solo = SINGLE, coop = MULTI). */
-function modeBands(data, room) {
-  const modeType = room.mode === 'solo' ? 'SINGLE' : room.mode === 'coop' ? 'MULTI' : null;
-  return Object.values(obj(data.bands))
-    .filter((band) => isObject(band) && (!modeType || !Array.isArray(band.modeTypeList) || band.modeTypeList.includes(modeType)))
-    .map((band) => band.bandId);
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // tutorial context: this server's numbers, read the way server/match/gamedata.js reads them
 
-const DRAFT_PHASES = new Set(['LOBBY', 'INFO_CHECK', 'BAND_DRAFT']);
+const DRAFT_PHASES = new Set(['LOBBY', 'INFO_CHECK', 'BAND_DRAFT', 'CUSTOM_CHECK']);
 
 /** Consecutive rounds with the same value, as "1–2:45、3–5:55". */
 function ranges(pairs) {
@@ -265,8 +260,8 @@ const num = (value, fallback) => (Number.isFinite(Number(value)) && value !== nu
  */
 export function tutorialContext(data, pub, room = {}) {
   const config = obj(data.config);
-  const mode = obj(obj(config.modes)[pub.modeId]);
-  const economy = obj(config.economy);
+  const mode = obj(obj(config.modes)[pub.modeId ?? room.content?.modeId ?? room.modeId]);
+  const economy = { ...obj(config.economy), ...obj(mode.economy) };
   const solo = mode.type ? mode.type === 'SINGLE' : room.mode !== 'coop';
   const { off: disabled } = disabledBondSets(data, pub);
   const bondName = (id) => data.bonds?.[id]?.name ?? id;
@@ -323,6 +318,9 @@ export function tutorialContext(data, pub, room = {}) {
 
   return {
     solo,
+    versioned: !!config.version,
+    regulation: config.version?.family === 'regulation',
+    equipHand: config.version?.rules?.equipHand === true,
     scale: { hp: scaleRow('hp'), atk: scaleRow('atk'), speed: scaleRow('speed') },
     boss: Number.isFinite(bossPool) ? { name: bossRecord.name ?? pub.bossId, pool: bossPool } : null,
     overtimeAfter: num(config.bossOvertimeAfter, 150),
@@ -428,7 +426,7 @@ export function guideIndex(state, data, topic = 'auto') {
     Object.keys(obj(data.bonds)).forEach(bond);
     add('bonds.generic', GENERIC_TITLE);
   }
-  if (topic === 'bands') modeBands(data, room).forEach(band);
+  if (topic === 'bands') allowedBands(data, pub, room).forEach(b => band(b.bandId));
   if (topic === 'auto' && !draft) {
     if (priv.bandId) band(priv.bandId);
     visibleBonds(data, priv).forEach(bond);
@@ -444,9 +442,14 @@ export function guideIndex(state, data, topic = 'auto') {
  */
 export function createGuide() {
   const read = new Set();
+  let lastContext;
   return function guide(state, data, { topic = 'auto', ids = [] } = {}) {
     const pub = obj(obj(state?.last)['m.public']);
-    const head = { phase: pub.phase ?? null, round: pub.round ?? null };
+    const room = state?.last?.['room.state'];
+    const { id, cs } = selectedVersion(state);
+    const context = JSON.stringify([id, cs, room?.code, pub.modeId ?? room?.modeId, pub.setupRevision, pub.bondChoice?.picked]);
+    if (context !== lastContext) { read.clear(); lastContext = context; }
+    const head = { version: id, phase: pub.phase ?? null, round: pub.round ?? null };
     if (list(ids).length) {
       const { sections, unknown } = guideSections(state, data, ids);
       for (const section of sections) read.add(section.id);

@@ -19,6 +19,14 @@ compact 不写出默认值：`null` 的字段、`golden/sold/frozen/elite/boss/b
 
 `includeField:false` 省略地图，`includeReport:false` 省略战报；二者默认均为 `true`，可用于两种 detail。
 
+## 多版本房间和规程
+
+- `room.version` 和 `room.mode_id` 标识本局。大厅跟随服务器默认版本，入房后按房间内容加载。`room.seats[].content_status` 表示资源是否就绪，加载失败可看 `content_error` 和 `data_error`。
+- `clock.kind` 为 timed、untimed 或 unknown。计时中用服务端截止时间减去帧内时间和帧龄得到 `remaining_ms`，最低为 0，暂停时不扣帧龄。没有公开倒计时时为 null。
+- `hand_free_slots` 是可以撤回的格号。规程的 `temp` 为独立装备栏，`equipment.free_slots` 列出空位，`equipment.overflow` 是暂存数量，能否就绪以 `me.can_ready` 为准。
+- `catalog` 列出装备合成及异名配方，进度、状态标记和穿戴者留在实例上。`me.funds_after_prep` 依据当前指令或策略返回 carry、reset 或 unknown。
+- `g.peek` 开启后，`team_ops` 汇总当前阶段服务器发来的队友名册，切换阶段后清空。
+
 ## 增量：`rev` / `since`
 
 `stronghold_observe` 的每份回复带 `rev`。每回合每个阶段的第一次 observe 是完整观察；同一回合同一阶段里

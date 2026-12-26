@@ -215,7 +215,7 @@ async function withContentDiagnostics(fn) {
  * @param {string} dir
  * @returns {Promise<{ spec, constants, support, raw, dir, specPath, contentFailures: string[] }>}
  */
-async function importMaterialized(dir) {
+async function importMaterialized(dir, versionSet) {
   const diagnostics = [];
   let raw = {};
 
@@ -223,12 +223,17 @@ async function importMaterialized(dir) {
     const simdata = await import(pathToFileURL(join(dir, ...LAYOUT.simdata)).href);
 
     for (const name of SIM_DATA_FILES) {
+      if (versionSet) {
+        raw[name] = deepFreeze(versionSet.data[name]);
+        continue;
+      }
       const file = join(dir, ...LAYOUT.dataDir, `${name}.json`);
       let value;
       try { value = JSON.parse(await readFile(file, 'utf8')); }
       catch (error) { throw new Error(`materialized data is incomplete: ${file} (${error?.message ?? error})`); }
       raw[name] = deepFreeze(value);
     }
+    if (versionSet) raw.config = deepFreeze({ version: versionSet.data.config.version });
     // Inject before the content modules are evaluated, so their data lookups see the real records.
     simdata.setSimData(raw);
 
@@ -237,8 +242,11 @@ async function importMaterialized(dir) {
 
     try {
       const bounds = await import(pathToFileURL(join(dir, ...LAYOUT.bounds)).href);
-      bounds.rememberOfficialBounds(raw);
-    } catch { /* the caps table is optional: an older tree may not have it */ }
+      if (versionSet) bounds.installOfficialBounds(versionSet.bounds);
+      else bounds.rememberOfficialBounds(raw);
+    } catch (error) {
+      if (versionSet) throw error;
+    }
 
     const specPath = join(dir, ...LAYOUT.spec);
     const constantsPath = join(dir, ...LAYOUT.constants);
@@ -273,7 +281,7 @@ export async function loadMaterialized(dir, options = {}) {
   const key = resolve(dir);
   let loading = loadedTrees.get(key);
   if (!loading) {
-    loading = importQueue.then(() => importMaterialized(key));
+    loading = importQueue.then(() => importMaterialized(key, options.versionSet));
     loadedTrees.set(key, loading);
     importQueue = loading.catch(() => {});
     loading.catch(() => { loadedTrees.delete(key); });

@@ -15,6 +15,7 @@
  *      beyond this package.
  */
 import { attachLocalBattleClient, battlePacing } from './local-sim.js';
+import { prepareVersionSim } from '../sim/version.js';
 import { describeSearch, loadAttackRange, loadSimulation, resolveSpecPath } from './resolve-sim.js';
 
 export { attachLocalBattleClient, battlePacing, contentAccepted, isTrainingRoom } from './local-sim.js';
@@ -30,13 +31,18 @@ export async function attachBattle(client, options = {}) {
   const env = options.env || process.env;
   const startDir = options.startDir || process.cwd();
   const localSpec = resolveSpecPath(env, startDir);
+  const getVersionSim = async ({ version: id, cs }) => {
+    const set = await client.loadVersion({ id, cs });
+    const loaded = await prepareVersionSim(client, set, localSpec, options);
+    return { ...loaded, attackRange: await loadAttackRange(loaded.specPath) };
+  };
 
   if (localSpec) {
     // A game installation is right here: use it directly, no fetching at all.
     const sim = await loadSimulation(env, startDir);
     client.attackRangeGrid = await loadAttackRange(sim.specPath);
-    const { status } = attachLocalBattleClient(client, async () => ({ ...sim, source: `local:${sim.specPath}` }), { mode: options.mode, env });
-    return { enabled: true, mode: status.mode, source: 'local', whenReady: async () => sim, specPath: sim.specPath };
+    const { status, whenReady } = attachLocalBattleClient(client, async () => ({ ...sim, source: `local:${sim.specPath}` }), { mode: options.mode, env, getVersionSim });
+    return { enabled: true, mode: status.mode, source: 'local', whenReady, specPath: sim.specPath };
   }
 
   // Otherwise fetch it from the server, lazily, on the first battle.
@@ -59,7 +65,7 @@ export async function attachBattle(client, options = {}) {
     return prepared;
   };
 
-  const { status, whenReady } = attachLocalBattleClient(client, getSim, { mode: options.mode, env, refreshBetweenBattles: true });
+  const { status, whenReady } = attachLocalBattleClient(client, getSim, { mode: options.mode, env, getVersionSim, refreshBetweenBattles: true });
   return { enabled: true, mode: status.mode, source: 'remote', whenReady };
 }
 

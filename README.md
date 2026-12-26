@@ -3,7 +3,7 @@
 **通过 MCP 让 AI agent 像玩家一样玩《明日方舟：卫戍协议·盟约》。** · [English](README.en.md)
 
 基于 **[卫戍协议：盟约 · Stronghold Protocol: Alliance](https://github.com/sganggs/Stronghold-Protocol)**（sganggs/Stronghold-Protocol，GPL-3.0-or-later）——
-「卫戍协议：盟约」的非官方同人联机网页复刻。本项目为它的服务器提供 AI agent 接入，适配 0.3.x 版本。
+「卫戍协议」的非官方同人联机网页版。本项目为盟约和规程提供 AI agent 接入，按游戏服务器公布的版本选择资料。
 
 两个可独立安装的部分：
 
@@ -65,7 +65,7 @@
 |---|---|
 | 项目 | [卫戍协议：盟约 · Stronghold Protocol: Alliance](https://github.com/sganggs/Stronghold-Protocol) |
 | 作者 | Stronghold-Protocol contributors（仓库 `sganggs/Stronghold-Protocol`） |
-| 适配版本 | 0.3.x（插件清单 `"app": ">=0.3.0 <0.4.0"`，在 0.3.1 上开发与验证） |
+| 适配版本 | 保留 0.3.x 的基础数据路径，支持 0.4.x 的多版本房间，包括第三期上半和下半 |
 | 许可 | 代码 GPL-3.0-or-later；《明日方舟》相关素材与数据归原权利人，见上游 [NOTICE.md](https://github.com/sganggs/Stronghold-Protocol/blob/master/NOTICE.md) |
 
 本项目用到的上游部分：
@@ -206,11 +206,11 @@ Environment=SP_PLUGIN_SCRIPTS=trusted
 | `stronghold_lookup` | 按 id 查一条游戏数据：干员、装备、敌人、召唤物、策略，或盟约（含阈值与成员） |
 | `stronghold_guide` | 游戏教程（数字取自本服务器配置）与本局盟约、策略的参考页（见下文） |
 | `stronghold_action` / `stronghold_protocol` | 发任意协议动作 / 列出全部动作与字段 |
+| `stronghold_action_batch` | 休整期按顺序提交 1–16 个已决定的动作，逐步返回回执与实际变化 |
 | `stronghold_connect` / `stronghold_disconnect` / `stronghold_state` / `stronghold_wait_event` | 会话、原始帧、等事件 |
 
-默认使用 `STRONGHOLD_MCP_TOOLS=compact`，只注册上面 10 个通用工具，减少工具定义占用的上下文。
-所有动作通过 `stronghold_action` 发出。需要 `stronghold_g_buy`、`stronghold_room_create` 等便利工具时，
-设 `STRONGHOLD_MCP_TOOLS=full`，共注册 63 个工具。
+默认使用 `STRONGHOLD_MCP_TOOLS=compact`，只注册通用工具。单步用 `stronghold_action`。
+需要 `stronghold_g_buy`、`stronghold_room_create` 等逐动作工具时，设 `STRONGHOLD_MCP_TOOLS=full`。
 `stronghold_protocol {"type":"g.move"}` 或 `{"prefix":"room."}` 可以只取需要的动作说明。
 
 也可以跑成 Streamable HTTP（`MCP_TRANSPORT=http`，入口 `/mcp`，默认 `127.0.0.1:8787`，
@@ -265,7 +265,7 @@ with Agent.connect(name="Agent") as game:
 | `stage` / `combat_mode` / `room` | 关卡；战斗由客户端还是服务端模拟；房间号、模式、难度、**是否训练房**、房主与全部座位（大厅里就靠它） |
 | `me` | 资金、商店等级与升级价、刷新价、部署数/上限、就绪状态、累计统计 |
 | `shop` | 每个卡槽，已与 `chess.json` / `items.json` 连接（名称、价格、职业、面板、所属盟约、精锐、攻击范围、技能） |
-| `reward_offer` / `personal_choice` | 晋升奖励（卡牌已连接数据；保留到领取，待领取时也能就绪）与个人抉择（处理后才能就绪） |
+| `reward_offer` / `personal_choice` | 晋升或特殊奖励与个人抉择。新版可选奖励会过期，个人抉择需在就绪前处理 |
 | `hand` / `temp` / `board` | 每个棋子的完整信息 + 所在格与朝向；`board[].range_tiles` 是攻击覆盖格；`board_tiles` 是 `"row,col" → uid` |
 | `bonds` | 每个盟约的**实时层数** `layers`、计数、激活档位、阈值、是否本局禁用 |
 | `effects` / `next_enemies` | 计数器与悬赏；下一波每个出怪动作（时间、数量、精英、飞行、boss） |
@@ -350,6 +350,12 @@ game.guide(topic="bonds")                     # 本局全部盟约的目录
 ---
 
 ## action：agent 能做什么
+
+先用 `stronghold_connect` 看服务器提供的 `versions`。创建房间可以省略版本使用大厅默认值，也可以传指定的 `version` 和 `modeId`。加入或切换房间后，MCP 按官方版本清单核对数据和规则边界，再回报资源就绪。玩法插件房仍需单独处理。
+
+休整期用 `stronghold_observe` 读 `clock.remaining_ms` 和 `rev`。将这次的 `rev` 连同 `actions` 数组交给 `stronghold_action_batch`。每项使用 `{"type":"g.buy","fields":{"slot":0}}` 这样的格式。回执中的 `gained`、`removed`、`moved` 表示玩家实际看见的变化。部署另有 `piece` 标明格位与朝向。
+
+动作被拒、效果未确认、出现新候选、刷新或阶段变化时会停止，成功的动作保留。重新观察再决定下一步。就绪放在最后。完整说明见[协议](docs/protocol.md)和[局面字段](docs/observation.md)。
 
 动作面就是游戏自己的客户端协议，一字不改。简写或原始协议都行：
 
@@ -451,7 +457,7 @@ MCP 和 driver 启动时会读仓库根目录的 `.env`；**已经在环境里�
 | `STRONGHOLD_SIM_AUTODISCOVER` | 空 | `1` = 允许从工作目录向上找安装（默认关闭，避免静默掩盖远程来源） |
 | `STRONGHOLD_SIM_CACHE` | `~/.cache/stronghold-mcp` | 模拟缓存目录 |
 | `STRONGHOLD_BATTLE_MODE` | `auto` | `auto` / `fast` / `realtime` |
-| `STRONGHOLD_MCP_TOOLS` | `compact` | 默认 10 个通用工具；`full` 额外注册每个动作的便利工具，共 63 个 |
+| `STRONGHOLD_MCP_TOOLS` | `compact` | 默认只注册通用工具，`full` 额外注册逐动作工具 |
 | `STRONGHOLD_DATA_DIR` | 空 | 本机游戏的 `data/` 目录；不设则从服务器 `/data/` 取 observation 用的数据 |
 | `STRONGHOLD_FIELD_REGION` | `9,12,2,10` | 本座位半场的 `r0,r1,c0,c1`，默认即游戏 `GEO.FIELD` |
 | `STRONGHOLD_RECORD_DIR` | 空 | 每局一个 `.jsonl` 写到这个目录，供赛后复盘（见 [docs/prompting.md](docs/prompting.md)）；空 = 不记录 |
@@ -558,7 +564,7 @@ stronghold-mcp/
 
 9. **手牌满会溢出到 temp，temp 非空时不能就绪。** `me.can_ready` 已经算好了，别自己推。
 
-10. **远程干员放不进近战格。** 游戏回 `BAD_TILE`。用 `tiles_for()` 过滤，别硬试。
+10. **部署前核对地块。** 远程干员通常也能站近战格，具体看干员的部署限制、`field` 和当前占位。收到 `BAD_TILE` 时核对动作返回的空格提示。
 
 11. **别用 `pkill -f <脚本名>` 清理进程**，它会匹配到执行该命令的 shell 自身。
     用 `pkill -f '^node .*drive-daemon'`，或者按监听端口找 pid。
@@ -569,9 +575,7 @@ stronghold-mcp/
 13. **凭据不落盘。** `start-daemon.sh` 支持从文件或命令注入 `SP_AUTH_USER` / `SP_AUTH_PASSWORD`
     （游戏服务端自己的变量名），再以 MCP 读取的 `STRONGHOLD_AUTH_*` 交给它，不打印、不写文件。
 
-14. **只模拟原版内容。** 装了玩法插件的房间，战斗 spec 带着那个 content set 的 `cs`，服务端只核对结果里的
-    `cs` 对不对得上。用原版数据算、却标着房间 `cs` 的结果会被当作合理结果接受 —— 所以运行器遇到不是
-    `welcome.content.vanilla` 的 `cs` 就**不接手**，交给服务端（和浏览器同一条规则），状态里记在 `battle.declined`。
+14. **按版本隔离战斗。** 游戏根数据和其他官方版本分别加载。其他版本的战斗用已核对的内容标识 `cs` 隔离模块与数据，结算回传同一个标识。玩法插件或未知内容交给服务器接管，状态见 `battle.declined`。
 
 ---
 

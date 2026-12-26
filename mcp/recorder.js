@@ -59,7 +59,9 @@ function matchLine(client, frame) {
     room: orNull(room.code),
     ...(room.train ? { train: true } : {}),
     ...(room.test ? { test: true } : {}),
-    content: orNull(client.welcome?.content?.vanilla),
+    content: orNull(room.content?.cs ?? client.welcome?.content?.vanilla),
+    version: room.version ?? frame.version ?? 'act2autochess',
+    vanilla: orNull(room.content?.vanilla),
     mode: orNull(frame.modeId),
     difficulty: orNull(frame.difficulty),
     stage: orNull(frame.stageId),
@@ -88,6 +90,7 @@ function roundLine(client, pub) {
     funds: orNull(priv.funds),
     level: orNull(priv.shop?.level),
     band: orNull(priv.bandId),
+    command_effect: orNull(priv.command?.effectId),
     deploy_count: orNull(priv.deployCount),
     deploy_cap: orNull(priv.deployCap),
     board: pieceLines(priv.board),
@@ -249,7 +252,7 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
     if (current && pub.round < current.round) current = null;
     if (BATTLE_PHASES.has(pub.phase)) {
       if (!current) open(pub);
-      const left = prep?.line.round === pub.round ? { funds_left: prep.line.funds_left } : {};
+      const left = prep?.line.round === pub.round ? { funds_left: prep.line.funds_left, command_effect: prep.line.command_effect, band: prep.line.band } : {};
       writeRound({ ...roundLine(client, pub), ...left });
       prep = null;
       return;

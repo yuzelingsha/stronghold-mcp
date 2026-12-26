@@ -11,6 +11,7 @@
  */
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { BASE_VERSION, selectedVersion, versionLoader } from './version.js';
 
 /** The files an observation and the guide join against (about 3 MB together); browsers load the same files. */
 export const GAME_DATA_FILES = Object.freeze(['chess', 'items', 'bonds', 'enemies', 'stages', 'tokens', 'bands', 'garrisons', 'bosses', 'config']);
@@ -62,7 +63,14 @@ export async function loadGameData({ dataDir = null, origin = null, cookie = nul
 export function gameDataSource(client, { env = process.env, fetchImpl = fetch } = {}) {
   let loading = null;
   let sourceKey = null;
-  return () => {
+  const loadVersion = client.loadVersion ?? versionLoader(client, { env, fetchImpl });
+  return async (target = null) => {
+    const which = target ?? selectedVersion(client);
+    if (which.id !== BASE_VERSION) {
+      const set = await loadVersion(which);
+      if (!target && selectedVersion(client).cs !== set.cs) throw new Error('Game version changed while loading. Observe again.');
+      return set.data;
+    }
     const dataDir = String(env.STRONGHOLD_DATA_DIR || '').trim() || null;
     const version = client.welcome?.content?.vanilla ?? null;
     const simulation = client.simulationData;
@@ -84,7 +92,9 @@ export function gameDataSource(client, { env = process.env, fetchImpl = fetch } 
       loading = pending;
       pending.catch(() => { if (loading === pending) loading = null; });
     }
-    return loading;
+    const data = await loading;
+    if (!target && selectedVersion(client).id !== BASE_VERSION) throw new Error('Game version changed while loading. Observe again.');
+    return data;
   };
 }
 
@@ -116,7 +126,8 @@ const LOOKUP_FILES = Object.freeze({ chess: 'chess', item: 'items', enemy: 'enem
  */
 export function lookup(data, id, kind = null) {
   const key = String(id);
-  const resolved = kind || (key.startsWith('chess_') ? 'chess' : key.startsWith('item_') ? 'item' : key.startsWith('band_') ? 'band' : 'enemy');
+  const resolved = kind || (Object.hasOwn(data.items ?? {}, key) ? 'item' : Object.hasOwn(data.tokens ?? {}, key) ? 'token'
+    : Object.hasOwn(data.bonds ?? {}, key) ? 'bond' : key.startsWith('chess_') ? 'chess' : key.startsWith('item_') ? 'item' : key.startsWith('band_') ? 'band' : 'enemy');
   const record = resolved === 'bond' ? bondSummary(data, key) : data[LOOKUP_FILES[resolved]]?.[key] ?? null;
   return { kind: resolved, id: key, found: record != null, record };
 }

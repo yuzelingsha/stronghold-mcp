@@ -41,8 +41,8 @@ export function battlePacing(env = process.env) {
 /**
  * Whether this runner may be the authority for a battle, judged by the content it names.
  *
- * The runner only ever has the server's original content (its plugin bundle, or an installation on
- * disk). A room with gameplay plugins runs on a content set: `b.start.spec.cs` names it, and the server
+ * This checks the base content. Other official versions use a separate, verified engine tree.
+ * A room with gameplay plugins runs on a content set: `b.start.spec.cs` names it, and the server
  * checks only that a result names the same set — so a result simulated on the original data but
  * labelled with the room's set would pass as plausible and be wrong. The browser declines such a battle
  * (public/js/battle/runner.js csAccepted) and lets the server's deadline hand the field to the server;
@@ -74,14 +74,57 @@ export function attachLocalBattleClient(client, getSim, options = {}) {
   const env = options.env || process.env;
   const mode = options.mode || battlePacing(env);
   const battles = new Map();
-  /** Battles the server ended while we were still waiting for the simulation. */
-  const endedEarly = new Set();
+  // Keep only the latest pool/end frames for authoritative starts currently loading.
+  const starting = new Map();
   const status = client.battleSimulation = {
     enabled: true, mode, ready: false, fast: false, current: null, lastResult: null, report: null, error: null,
     pending: 0, source: null, fingerprint: null, declined: null,
   };
 
   let simPromise = null;
+  let versionSim = null;
+  const baseRange = client.attackRangeGrid;
+
+  function resetVersion() {
+    if (!versionSim) return;
+    versionSim = null;
+    client.attackRangeGrid = baseRange;
+    Object.assign(status, { ready: false, source: null, fingerprint: null, error: null });
+  }
+
+  function official(spec) {
+    const room = client.last['room.state'];
+    return !!(options.getVersionSim && spec?.version && spec.cs && room?.content?.vanilla === true
+      && room.version === spec.version && room.content.version === spec.version && room.content.cs === spec.cs);
+  }
+
+  function forVersion(spec) {
+    if (versionSim?.cs === spec.cs) return versionSim.promise;
+    Object.assign(status, { ready: false, source: null, fingerprint: null, error: null });
+    status.pending += 1;
+    const promise = options.getVersionSim(spec).then(loaded => {
+      if (loaded.cs !== spec.cs || loaded.version !== spec.version) throw new Error('Battle version changed during loading');
+      if (versionSim?.promise === promise && official(spec)) {
+        client.attackRangeGrid = loaded.attackRange ?? baseRange;
+        Object.assign(status, { ready: true, source: loaded.via, fingerprint: loaded.cs, error: null });
+      }
+      return loaded;
+    }).finally(() => { status.pending -= 1; });
+    versionSim = { cs: spec.cs, promise };
+    promise.catch(() => { if (versionSim?.promise === promise) versionSim = null; });
+    return promise;
+  }
+
+  // Load before the first combat deadline. This only prepares modules and does not run a battle.
+  client.on('room.state', room => {
+    if (versionSim?.cs !== room.content?.cs || !official(room.content)) resetVersion();
+    if (!official(room.content)) return;
+    if (room.seats?.some(s => s?.playerId === client.playerId && s.content === 'ready')) {
+      void forVersion(room.content).catch(error => {
+        if (official(room.content)) status.error = `simulation unavailable: ${error.message}`;
+      });
+    }
+  });
 
   /** Keep successful loads, with optional revalidation when no battle is using the runner. */
   function sim(refresh = false) {
@@ -145,22 +188,21 @@ export function attachLocalBattleClient(client, getSim, options = {}) {
     if (boss) {
       progress.bossDmg = entry.battle.sharedBoss?.cum || 0;
       if (entry.battle.sharedBoss?.byPlayer) progress.by = { ...entry.battle.sharedBoss.byPlayer };
+      const hits = entry.battle.leaderHits?.();
+      if (hits?.length) progress.ops = hits.slice().sort((a, b) => b.dmg - a.dmg || a.uid - b.uid).slice(0, 48);
       if (p.leaksBy) progress.leaksBy = p.leaksBy;
     }
     return progress;
   }
 
-  /**
-   * Send b.result and finish the entry. It never names a content set: the runner only simulates the
-   * original content (see contentAccepted), whose result names none, exactly as a browser's.
-   */
+  /** Only a verified engine may name its content set in the result. */
   function finish(spec, entry, extra = {}) {
     const rawResult = entry.battle.result();
     const report = entry.reportCollector?.finish(rawResult) ?? null;
     // The simulation's raw result does not carry the round; the battle spec does.
     if (report && report.round == null) report.round = entry.spec.round ?? null;
     const result = spec.compactResult(rawResult);
-    client._send({ t: 'b.result', battleId: entry.id, result });
+    client._send({ t: 'b.result', battleId: entry.id, result, ...(entry.loaded.cs ? { cs: entry.loaded.cs } : {}) });
     entry.sent = true;
     status.lastResult = {
       battleId: entry.id, round: entry.spec.round, kind: entry.spec.kind,
@@ -176,6 +218,10 @@ export function attachLocalBattleClient(client, getSim, options = {}) {
   function tick(spec, entry) {
     try {
       if (!client.connected || !entry.authoritative || entry.sent) return;
+      if (client.last['m.public']?.paused) {
+        entry.timer = setTimeout(() => tick(spec, entry), 250);
+        return;
+      }
       // The battle speed the SERVER declared (b.start.speed = Match.gameSpeed, 2× on a normal
       // deployment). m.public carries no gameSpeed, so the field's own speed is the truthful source.
       const speed = Number(entry.speed) || Number(client.last['m.public']?.gameSpeed) || 2;
@@ -212,33 +258,47 @@ export function attachLocalBattleClient(client, getSim, options = {}) {
     }
   }
 
-  /** Step once with the pacing this battle is entitled to. */
-  function step(spec, entry) {
-    status.fast = burst();
-    if (status.fast) run(spec, entry);
-    else tick(spec, entry);
+  function endBattle(entry, msg) {
+    try {
+      if (msg.reason === 'takeover' || entry.sent || !client.connected) return;
+      entry.battle.forceEnd(msg.reason === 'timeout' ? 'timeout' : 'forced');
+      const progress = progressOf(entry.loaded.spec, entry);
+      client._send({ t: 'b.progress', ...progress });
+      status.current = { round: entry.spec.round, kind: entry.spec.kind, ...progress };
+      finish(entry.loaded.spec, entry);
+    } catch (error) {
+      fail(error, null);
+    } finally {
+      stop(entry);
+    }
   }
 
   async function onStart(msg) {
     if (!msg.authoritative) return;
-    if (battles.has(msg.battleId)) return;
-    if (!contentAccepted(msg.spec?.cs, client.welcome)) {
+    if (battles.has(msg.battleId) || starting.has(msg.battleId)) return;
+    const versioned = official(msg.spec);
+    const socket = client.ws;
+    if (!versioned && (msg.spec?.version || !contentAccepted(msg.spec?.cs, client.welcome))) {
       status.declined = {
-        battleId: msg.battleId, round: msg.spec?.round ?? null, cs: String(msg.spec.cs).slice(0, 12),
+        battleId: msg.battleId, round: msg.spec?.round ?? null, cs: String(msg.spec?.cs).slice(0, 12),
         reason: 'the battle runs on a content set this runner does not have; the server simulates it',
       };
       return;
     }
+    const pending = {};
+    starting.set(msg.battleId, pending);
     let loaded;
     try {
-      loaded = await sim(options.refreshBetweenBattles === true);
+      loaded = versioned ? await forVersion(msg.spec) : await sim(options.refreshBetweenBattles === true);
+      if (!client.connected || socket !== client.ws || starting.get(msg.battleId) !== pending) return;
+      if (versioned && !official(msg.spec)) return;
+      status.declined = null;
     } catch (error) {
-      fail(error, null);
+      if (starting.get(msg.battleId) === pending) fail(error, null);
       return;
+    } finally {
+      if (starting.get(msg.battleId) === pending) starting.delete(msg.battleId);
     }
-    // The simulation took a moment to arrive; the server may have ended this battle meanwhile.
-    if (endedEarly.has(msg.battleId)) { endedEarly.delete(msg.battleId); return; }
-    if (battles.has(msg.battleId)) return;
     let entry = null;
     try {
       const battle = loaded.spec.createBattleFromSpec(msg.spec, null, { recordEvents: false, quiet: true });
@@ -255,6 +315,8 @@ export function attachLocalBattleClient(client, getSim, options = {}) {
       status.error = null;
       status.fast = burst();
       status.current = { battleId: entry.id, round: msg.spec.round, kind: msg.spec.kind, gt: battle.time };
+      if (pending.pool) battle.sharedBoss?.sync(pending.pool.hp, pending.pool.acked?.[entry.fieldId]);
+      if (pending.end) return endBattle(entry, pending.end);
       if (status.fast) run(loaded.spec, entry);
       else entry.timer = setTimeout(() => tick(loaded.spec, entry), 0);
     } catch (error) {
@@ -265,32 +327,32 @@ export function attachLocalBattleClient(client, getSim, options = {}) {
   client.on('b.start', (msg) => { void onStart(msg); });
 
   client.on('b.pool', (msg) => {
+    for (const pending of starting.values()) pending.pool = msg;
     for (const entry of battles.values()) entry.battle.sharedBoss?.sync(msg.hp, msg.acked?.[entry.fieldId]);
   });
 
   client.on('b.end', (msg) => {
     const entry = battles.get(msg.battleId);
-    if (!entry) { endedEarly.add(msg.battleId); return; }
-    if (msg.reason === 'takeover' || entry.sent) {
-      stop(entry);
-    } else {
-      entry.battle.forceEnd(msg.reason === 'timeout' ? 'timeout' : 'forced');
-      clearTimeout(entry.timer);
-      Promise.resolve(entry.loaded).then((loaded) => step(loaded.spec, entry)).catch(() => {}).finally(() => stop(entry));
-    }
+    if (entry) return endBattle(entry, msg);
+    if (msg.reason === 'takeover') starting.delete(msg.battleId);
+    else if (starting.has(msg.battleId)) starting.get(msg.battleId).end = msg;
   });
 
   client.on('socket.close', () => {
+    starting.clear();
     for (const entry of battles.values()) stop(entry);
   });
 
   // The runner's status outlives a battle by design; it ends with the room it described.
   client.on('room.left', () => {
+    starting.clear();
+    resetVersion();
+    simPromise = null;
     for (const entry of battles.values()) stop(entry);
-    Object.assign(status, { current: null, lastResult: null, report: null, declined: null });
+    Object.assign(status, { current: null, lastResult: null, report: null, declined: null, ready: false, source: null, fingerprint: null, error: null });
   });
 
   // `status` is what goes into a snapshot, so it must stay plain JSON — the awaitable handle is
   // returned beside it instead of hanging off it.
-  return { status, whenReady: () => sim() };
+  return { status, whenReady: () => versionSim?.promise ?? sim() };
 }

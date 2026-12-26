@@ -51,8 +51,19 @@
 - `stronghold_protocol` 工具返回它
 - 文档与 SDK 的简写都以它为准
 
-当前动作覆盖：房间生命周期（`room.*`，21 个）、对局操作（`g.*`，30 个）、
-战斗回报（`b.*`，3 个）。完整列表直接调用：
+调 `stronghold_protocol` 可列出房间、对局和战斗动作。用 `type` 或 `prefix` 可以只看某类动作。
+
+| 阶段 | 玩家可见来源 | 提交方式 |
+|---|---|---|
+| 大厅 | `welcome.versions`、`room.modes` | 创建时传 `version` 和可选的 `modeId`。切换用 `room.proposeVersion`，投票用 `room.versionVote` |
+| INFO_CHECK | `setup.bond_choice.groups`、`setup_revision` | 有分组时可用 `g.bondGroup` 选组，再用 `g.infoReady` 确认。两者均传当前 `setupRevision` |
+| BAND_DRAFT | `band_draft` | 轮到自己时取可选策略的 id，调用 `g.band` |
+| CUSTOM_CHECK | `custom_lineup` | `g.diyBring` 的 `slots` 传已配置且未禁用的槽位 id，空数组表示不带自编 |
+| PREP | `command`、`command_draft` | `g.command` 传 `effectId` 和一个原样的 `target`。换选用 `g.commandChoice`，传 `choiceId=command_draft.id` 及 `idx` |
+
+`stronghold_action_batch` 接收当前休整期的 `rev` 和 1–16 项 `actions`，每项含 `type` 与 `fields`。支持移动、购买、出售、升级、冻结、刷新、穿戴、按房规卸下、使用法术、销毁道具以及最后一步就绪。批内按顺序提交，`steps` 的索引从 0 开始。已接受的步骤不会回滚。`accepted:null` 表示没等到回执，`verified:false` 表示没有从局面确认效果，均需先观察再决定是否重发。
+
+在 Python SDK 中查看完整列表可以使用以下代码。
 
 ```python
 from stronghold_agent import Agent
@@ -83,7 +94,7 @@ Python 侧如果要一个顺手的简写，在 `python/stronghold_agent/actions.
 
 | 动作 | 何时发 | 内容 |
 |---|---|---|
-| `b.progress` | 模拟过程中定期发 | `battleId`、`gt`（游戏时间）、`killed` / `total` / `done` / `leaks`，boss 战还有 `bossDmg` / `by` |
+| `b.progress` | 模拟过程中定期发 | `battleId`、`gt`（游戏时间）、`killed` / `total` / `done` / `leaks`，首领战还有 `bossDmg` / `by` 和引擎提供的干员伤害排行 `ops` |
 | `b.result` | 模拟结束发一次 | `compactResult()` 压缩后的结算 |
 | `b.rehearsalResult` | 回应服务端委托的预演 | `taskId` + 选择或错误标记 |
 

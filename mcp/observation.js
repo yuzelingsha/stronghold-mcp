@@ -35,6 +35,9 @@
  */
 
 import { EMOTES, EMOTE_REPLIES, LAYER_REFERENCE } from './guide-notes.js';
+import { addChoiceActions } from './choices.js';
+import { fundsAfterPrep, fundsNote } from './funds.js';
+import { selectedVersion } from './version.js';
 
 /** The game's own `GEO.FIELD` — the seat's deployable board region (r0, r1, c0, c1). */
 export const DEFAULT_FIELD_REGION = Object.freeze([9, 12, 2, 10]);
@@ -215,6 +218,9 @@ function pieceInfo(data, kind, id, rangeOf = statedRange) {
       price: orNull(raw.price),
       prof: orNull(raw.profession),
       pos: orNull(raw.position),
+      equip_slots: raw.equipSlotNum ?? data.config?.economy?.equipPerChess,
+      ...(raw.rangedTilesOnly ? { ranged_only: true } : {}),
+      ...(raw.placeOnRanged ? { can_place_on_ranged: true } : {}),
       hp: orNull(stats.maxHp),
       atk: orNull(stats.atk),
       def: orNull(stats.def),
@@ -246,6 +252,9 @@ function pieceInfo(data, kind, id, rangeOf = statedRange) {
     desc: raw ? raw.desc || raw.effectName || '' : null,
     // How it is used: a MAGIC item is dragged onto a field tile (g.art), every other item goes onto a piece (g.equip).
     use: raw ? (raw.itemType === 'MAGIC' ? 'g.art' : 'g.equip') : null,
+    ...(raw?.mergeable != null ? { mergeable: raw.mergeable } : {}),
+    ...(raw?.mergeable ? { merge_count: raw.upgradeNum ?? data.config?.economy?.itemMergeCount, upgrade: raw.upgradeChessId ?? raw.goldenId } : {}),
+    ...(raw?.canFuse && raw.fuseWith ? { fuse_with: raw.fuseWith, fuse_result: raw.fuseResult } : {}),
   };
 }
 
@@ -259,6 +268,8 @@ export function equipped(data, rawItems) {
     if (isObject(raw)) {
       const entry = { uid: orNull(raw.uid), id: orNull(raw.id) };
       if (raw.id) entry.name = orNull(data.items?.[raw.id]?.name);
+      if (raw.progress != null) entry.progress = raw.progress;
+      if (raw.showTag != null) entry.showTag = raw.showTag;
       return entry;
     }
     return { uid: null, id: orNull(raw), name: orNull(data.items?.[raw]?.name) };
@@ -275,6 +286,9 @@ export function pieces(data, rawList, rangeOf = statedRange) {
     if (piece.golden != null) entry.golden = !!piece.golden;
     if (piece.count != null) entry.count = piece.count;
     if (piece.ownerUid != null) entry.ownerUid = piece.ownerUid;
+    for (const key of ['progress', 'showTag', 'garrisonTags', 'sellPrice']) {
+      if (piece[key] != null) entry[key] = piece[key];
+    }
     entry.items = equipped(data, piece.items);
     if (piece.row != null) Object.assign(entry, { row: piece.row, col: orNull(piece.col), dir: orNull(piece.dir) });
     out.push(entry);
@@ -306,10 +320,12 @@ export function rangeTiles(range, row, col, dir, rows = []) {
 }
 
 /** The deployable tiles and the lanes enemies walk on this seat's half, straight from the stage data. */
-export function field(data, stageId, region = DEFAULT_FIELD_REGION) {
+export function field(data, stageId, region = DEFAULT_FIELD_REGION, mapChars = []) {
   const [r0, r1, c0, c1] = region;
   const stage = obj(data.stages?.[stageId ?? '']);
   const deploy = obj(obj(stage.deployTiles).normal);
+  const blocked = list(mapChars).filter(p => p?.defId === 'enemy_9038_achest').map(p => [p.y, p.x]);
+  const open = ([r, c]) => !blocked.some(([y, x]) => y === r && x === c);
   const lanes = [];
   // Devices on the map reroute enemies: on some stages every lane differs from groundPaths (server/match/bot.js fieldModel).
   const rerouted = obj(stage.groundPathsWithDevices);
@@ -328,8 +344,9 @@ export function field(data, stageId, region = DEFAULT_FIELD_REGION) {
     // The sim's frame (server/sim/dir.js): row 0 is the BOTTOM of the screen, so UP = row + 1; a piece faces RIGHT
     // unless told otherwise, toward the gates the enemies come from.
     axes: { row_0: 'bottom', UP: '+row', DOWN: '-row', RIGHT: '+col', LEFT: '-col', default_dir: 'RIGHT' },
-    deploy_melee: list(deploy.melee),
-    deploy_ranged_only: list(deploy.rangedOnly),
+    deploy_melee: list(deploy.melee).filter(open),
+    deploy_ranged_only: list(deploy.rangedOnly).filter(open),
+    ...(blocked.length ? { blocked } : {}),
     lanes,
     leak_tile: [r0, c0],
     // Top of the screen first, each "row|tiles" with the string index = col.
@@ -342,16 +359,28 @@ export function field(data, stageId, region = DEFAULT_FIELD_REGION) {
  * show (public/js/screens/bandDraft.js allowedBands / BandOffTag). A band built around a bond this match switches off
  * stays selectable; the screen only marks it, and so does `off_bonds`.
  */
-export function bandDraft(data, pub, room, playerId) {
+export function allowedBands(data, pub, room) {
   const draft = obj(pub.draft);
   const modeType = room.mode === 'solo' ? 'SINGLE' : room.mode === 'coop' ? 'MULTI' : null;
+  if (Array.isArray(draft.bandIds)) return draft.bandIds.map(id => data.bands?.[id] ?? { bandId: id });
+  const modeId = pub.modeId ?? room.modeId;
+  return Object.values(obj(data.bands)).filter(b => isObject(b)
+    && (!modeType || !Array.isArray(b.modeTypeList) || b.modeTypeList.includes(modeType))
+    && !(modeId && list(b.inactiveModeIds).includes(modeId)));
+}
+
+export function bandDraft(data, pub, room, playerId) {
+  const draft = obj(pub.draft);
   const { off: disabled } = disabledBondSets(data, pub);
   const takenBy = new Map(Object.entries(obj(draft.picks)).map(([pid, bandId]) => [bandId, pid]));
-  const options = Object.values(obj(data.bands))
-    .filter((b) => isObject(b) && (!modeType || !Array.isArray(b.modeTypeList) || b.modeTypeList.includes(modeType)))
+  const options = allowedBands(data, pub, room)
     .sort((a, b) => (Number(a.sortId) || 99) - (Number(b.sortId) || 99) || (a.bandId < b.bandId ? -1 : 1))
     .map((b) => {
       const entry = { id: b.bandId, name: orNull(b.name), lp: orNull(b.totalHp), effect: orNull(b.effectName), desc: orNull(b.desc) };
+      if (b.skills?.length) {
+        const { type, cost, targetType, next } = b.skills[0];
+        entry.command = { type, cost, ...(targetType ? { targetType } : {}), ...(next ? { next } : {}) };
+      }
       const off = list(b.bondIds).filter((id) => disabled.has(id)).map((id) => bondName(data, id));
       if (off.length) entry.off_bonds = off;
       const taker = takenBy.get(b.bandId);
@@ -361,6 +390,8 @@ export function bandDraft(data, pub, room, playerId) {
   return {
     my_turn: draft.turn != null ? draft.turn === playerId : null,
     turn: orNull(draft.turn),
+    order: draft.order,
+    turn_seconds: draft.turnSeconds,
     my_pick: orNull(obj(draft.picks)[playerId]),
     skips_left: orNull(obj(draft.skipsLeft)[playerId]),
     untimed: orNull(draft.untimed),
@@ -371,7 +402,8 @@ export function bandDraft(data, pub, room, playerId) {
 /** A pick-one offer's slots (m.private.shop.rewardOffer), joined like shop slots; `idx` is what g.reward takes. */
 function rewardOffer(data, offer, rangeOf) {
   if (!isObject(offer)) return null;
-  const slots = list(offer.slots).filter(isObject).map((slot, idx) => {
+  const slots = list(offer.slots).flatMap((slot, idx) => {
+    if (!isObject(slot)) return [];
     const info = pieceInfo(data, slot.kind, orNull(slot.id), rangeOf);
     return { ...info, idx, kind: orNull(slot.kind), price: orNull(slot.price ?? info.price), sold: orNull(slot.sold) };
   });
@@ -414,6 +446,12 @@ function setupView(data, pub) {
     banned_chess: [...new Set(list(pub.bannedChess).map((id) => data.chess?.[id]?.name ?? id))],
     boss: boss(pub.bossId),
     hidden_boss: boss(pub.hiddenBossId),
+    ...(pub.bondChoice && pub.phase === 'INFO_CHECK' ? { bond_choice: {
+      picked: pub.bondChoice.picked,
+      groups: list(pub.bondChoice.groups).map((ids, idx) => ({
+        idx, bonds: list(ids).map(id => ({ id, name: bondName(data, id), desc: data.bonds?.[id]?.desc })),
+      })),
+    } } : {}),
   };
 }
 
@@ -514,7 +552,7 @@ function messageView({ id, at, round, frame }, pub, myId) {
 }
 
 /** The phases where m.public `ready` says who is holding the table up. */
-const READY_PHASES = new Set(['INFO_CHECK', 'PREP']);
+const READY_PHASES = new Set(['INFO_CHECK', 'CUSTOM_CHECK', 'PREP']);
 
 /**
  * What a seat needs to stop playing in silence: facts and a ready emote id, and the agent decides what to send.
@@ -550,9 +588,21 @@ export function commsView(pub, messages, lastEmote, myId) {
 }
 
 /** `room.state`, the only frame a lobby has: before the match starts there is no m.public to list the seats. */
-function roomView(room) {
+function roomView(room, data, pub, state) {
+  const { id, label, family } = selectedVersion(state);
+  const types = room.mode === 'solo' ? ['SINGLE'] : room.mode === 'coop' ? ['MULTI'] : ['SINGLE', 'MULTI'];
+  const modes = !room.inMatch ? Object.entries(obj(data.config?.modes))
+    .filter(([, m]) => types.includes(m.type)).sort((a, b) => a[1].sortId - b[1].sortId)
+    .map(([modeId, m]) => ({ modeId, name: m.name, difficulty: m.difficulty })) : [];
   return {
     code: orNull(room.code),
+    version: id, label, family,
+    mode_id: pub.modeId ?? room.content?.modeId ?? room.modeId,
+    ...(modes.length ? { modes } : {}),
+    ...(room.versionVote ? { version_vote: room.versionVote } : {}),
+    ...(room.aiTakeoverEnabled ? { ai_takeover: true, ai_votes: room.aiTakeoverVotes } : {}),
+    ...(room.soloUnlimited ? { solo_unlimited: true } : {}),
+    ...(room.content?.vanilla === false ? { modded: true, content_id: room.content.cs, note: '玩法插件房，资料只覆盖原版，需单独确认插件。' } : {}),
     train: orNull(room.train),
     mode: orNull(room.mode),
     difficulty: orNull(room.difficulty),
@@ -566,6 +616,7 @@ function roomView(room) {
       bot: orNull(seat.isBot),
       ready: orNull(seat.ready),
       connected: orNull(seat.connected),
+      content_status: seat.content,
     })),
   };
 }
@@ -590,19 +641,20 @@ function bountyInfo(data, card, scale) {
 /** The 机变 draft (SP_DRAFT): the event, its cards, and whose turn it is. The server already names the cards. */
 export function spDraft(pub, playerId, data = {}, scale = null) {
   const sp = obj(pub.sp);
-  const takenBy = new Map(Object.entries(obj(sp.taken)).map(([pid, idx]) => [idx, pid]));
+  const takenBy = obj(sp.taken);
   return {
     event: orNull(sp.eventId),
     name: orNull(sp.name),
     desc: orNull(sp.desc),
     my_turn: sp.turn != null ? sp.turn === playerId : null,
+    turn: sp.turn, order: sp.order, untimed: sp.untimed,
     my_pick: orNull(obj(sp.picks)[playerId]),
     cards: list(sp.cards).filter(isObject).map((card) => {
       const entry = { idx: orNull(card.idx), kind: orNull(card.kind), id: orNull(card.id), name: orNull(card.name), tier: orNull(card.tier), price: orNull(card.price), desc: orNull(card.desc) };
       if (card.kind === 'bounty') Object.assign(entry, bountyInfo(data, card, scale));
       if (card.kind === 'tactic' && card.team != null) entry.team = card.team;
       if (card.soldOut) entry.sold_out = true;
-      const taker = takenBy.get(card.idx);
+      const taker = takenBy[card.idx];
       if (taker && taker !== playerId) entry.taken_by = taker;
       return entry;
     }),
@@ -795,6 +847,10 @@ function assaultPreview(obs, data, pub) {
  */
 export function prepChecks(obs, data, pub) {
   const lines = [];
+  if (obs.command_draft) lines.push('就绪前先选指令，用 g.commandChoice，choiceId 取 command_draft.id');
+  if (obs.personal_choice) lines.push('就绪前先处理个人抉择，用 g.choice，choiceId 取 personal_choice.id');
+  if (obs.equipment?.overflow) lines.push(`暂存 ${obs.equipment.overflow} 件，腾位会回填，休整结束时到期的暂存会被清空`);
+  if (obs.equipment?.free === 0) lines.push('装备栏已满，购买或领取装备前先腾位');
   const scale = obs.enemy_scale;
   const wave = list(obs.next_enemies);
   const total = wave.reduce((sum, e) => sum + (Number(e.count) || 0), 0);
@@ -834,17 +890,16 @@ export function prepChecks(obs, data, pub) {
   }
   const assault = assaultPreview(obs, data, pub);
   if (assault) lines.push(assault);
-  if (obs.reward_offer) lines.push('晋升奖励待领取');
+  if (obs.reward_offer) lines.push(`${obs.reward_offer.label || '奖励'}待领取，建议本次就绪前处理（g.reward）`);
   const funds = Number(obs.me.funds) || 0;
-  const keeps = list(data.config?.economy?.leftoverFundsKeptByBands).includes(obs.me.band);
-  if (funds > 0 && !keeps) lines.push(`资金 ${funds}，休整期结束时清零，买入或刷新用完（刷新 ${obs.me.refresh_price ?? 1} 资金一次）`);
+  if (funds > 0) lines.push(fundsNote(funds, obs.me.funds_after_prep));
 
   const live = obs.bonds.filter((b) => !b.off && !b.disabled_this_match);
   const onBoard = obs.board.filter(isChess);
   const stacked = live.filter((b) => b.active).sort((a, b) => (Number(b.layers) || 0) - (Number(a.layers) || 0));
   if (stacked.length) {
     const shown = stacked.slice(0, 2).map((b) => `【${b.bond}】${Number(b.layers) || 0} 层${b.effect ? `：${headline(b)}` : ''}${b.milestone ? `，下一质变 ${b.milestone}` : ''}`);
-    const ref = layerReference(pub.round);
+    const ref = data.config?.version ? null : layerReference(pub.round);
     lines.push(`叠层 ${shown.join('；')}${ref ? `（内置 AI 第 ${ref[0]} 回合最高盟约 ${ref[1]} 层）` : ''}`);
   }
   const activeNames = new Set(live.filter((b) => b.active).map((b) => b.bond));
@@ -924,15 +979,15 @@ export function prepChecks(obs, data, pub) {
 
   const room = (Number(obs.me.deploy_cap) || 0) - (Number(obs.me.deploy_count) || 0);
   if (room > 0) lines.push(`场上 ${obs.me.deploy_count ?? 0}/${obs.me.deploy_cap}，还能上 ${room} 名`);
-  const gear = obs.hand.filter((piece) => piece.kind === 'item');
+  const gear = [...obs.hand, ...obs.temp].filter((piece) => piece.kind === 'item');
   for (const piece of gear.slice(0, ITEM_LINES)) {
     const desc = String(piece.desc ?? '').split('\n')[0];
     lines.push(`整备区道具 ${piece.name ?? piece.id}（${piece.use ?? 'g.equip'} 生效）${desc ? `：${desc.length > 60 ? `${desc.slice(0, 60)}…` : desc}` : ''}`);
   }
   if (gear.length > ITEM_LINES) lines.push(`整备区另有 ${gear.length - ITEM_LINES} 件道具：${gear.slice(ITEM_LINES).map((piece) => piece.name ?? piece.id).join('、')}`);
   const singles = benchSingles(obs, data);
-  if (singles >= BENCH_SINGLES) lines.push(`整备区有 ${singles} 张单张干员，卖出价 ${sellPriceOf(data)} 资金`);
-  if (obs.hand_free === 0) lines.push('整备区已满，买入前先卖出或上场');
+  if (!obs.equipment && singles >= BENCH_SINGLES) lines.push(`整备区有 ${singles} 张单张干员，卖出价 ${sellPriceOf(data)} 资金`);
+  if (obs.hand_free === 0) lines.push(obs.equipment ? '干员手牌已满，招募前先腾位' : '整备区已满，买入前先卖出或上场');
   return lines.slice(0, MAX_CHECKS);
 }
 
@@ -990,13 +1045,14 @@ export function observation(state, data = {}, { env = process.env, detail = 'ful
     active: orNull(bond.active),
     tier: orNull(bond.tier),
     layers: orNull(bond.layers),
+    ...(bond.effectId ? { effect_id: bond.effectId } : {}),
     thresholds: list(data.bonds?.[bond.bondId]?.thresholds),
     counts_hand: orNull(bond.countsHand),
     disabled_this_match: disabled.has(bond.bondId),
     partial_pool: drawn.has(bond.bondId),
     off: orNull(bond.off),
     // The bond card's numbers at these layers: what the layers are worth right now.
-    ...bondEffect(data.bonds?.[bond.bondId], bond.layers, bond.count),
+    ...(bond.effectId ? { effect: data.effects?.[bond.effectId]?.desc } : bondEffect(data.bonds?.[bond.bondId], bond.layers, bond.count)),
     milestone: nextMilestone(data.bonds?.[bond.bondId], bond.layers),
   }));
 
@@ -1042,7 +1098,7 @@ export function observation(state, data = {}, { env = process.env, detail = 'ful
     stage: orNull(pub.stageId),
     combat_mode: orNull(pub.combatMode),
     setup_revision: orNull(pub.setupRevision),
-    room: roomView(room),
+    room: roomView(room, data, pub, state),
     me: {
       playerId: orNull(myId),
       seat: orNull(priv.seat),
@@ -1050,16 +1106,20 @@ export function observation(state, data = {}, { env = process.env, detail = 'ful
       lp: orNull(priv.lp),
       funds: orNull(priv.funds),
       band: orNull(priv.bandId),
+      funds_after_prep: fundsAfterPrep(data, priv.bandId, priv.command?.effectId, room.content?.vanilla),
       level: orNull(shopState.level),
       max_level: orNull(shopState.maxLevel),
       upgrade_price: orNull(shopState.upgradePrice),
       refresh_price: orNull(shopState.refreshPrice),
       free_refreshes: orNull(shopState.freeRefreshes),
       shop_frozen: orNull(shopState.frozen),
+      refresh_seq: shopState.refreshSeq,
+      ...(shopState.specialRefresh ? { special_refresh: true } : {}),
+      ...(shopState.specialRefreshArmed ? { special_refresh_armed: true } : {}),
       deploy: `${priv.deployCount ?? 0}/${deployCap}`,
       deploy_count: orNull(priv.deployCount),
       deploy_cap: deployCap,
-      ready: orNull(priv.ready),
+      ready: orNull(READY_PHASES.has(pub.phase) ? players.find(p => p.playerId === myId)?.ready ?? priv.ready : priv.ready),
       can_ready: orNull(priv.canReady),
       stats: orNull(priv.stats),
     },
@@ -1068,6 +1128,7 @@ export function observation(state, data = {}, { env = process.env, detail = 'ful
     personal_choice: orNull(priv.personalChoice),
     hand: pieces(data, priv.hand, rangeOf),
     hand_free: list(priv.hand).filter(emptySlot).length,
+    hand_free_slots: list(priv.hand).flatMap((p, i) => emptySlot(p) ? [i] : []),
     temp: pieces(data, priv.temp, rangeOf),
     board,
     board_tiles: Object.fromEntries(board.filter((p) => p.row != null).map((p) => [`${p.row},${p.col}`, p.uid])),
@@ -1076,8 +1137,14 @@ export function observation(state, data = {}, { env = process.env, detail = 'ful
     next_enemies: wavePreview(data, priv.nextEnemies, scale),
     players,
     messages: recentMessages(state?.messages, pub.round).map((entry) => messageView(entry, pub, myId)),
-    field: field(data, pub.stageId, fieldRegion(env)),
+    field: field(data, pub.stageId, fieldRegion(env), priv.prepMapChars),
   };
+  if (priv.stashCount != null || (data.config?.version?.rules?.equipHand && Array.isArray(priv.temp))) {
+    const free = list(priv.temp).flatMap((p, i) => emptySlot(p) ? [i] : []);
+    obs.equipment = { area: 'temp', free: free.length, free_slots: free, overflow: priv.stashCount ?? 0 };
+  }
+  if (connection.contentError) obs.content_error = connection.contentError;
+  if (last['m.peek']?.ops) obs.team_ops = last['m.peek'].ops;
   if (scale) obs.enemy_scale = scale;
   // The battle section goes in before checks: they read the last battle's report (上回合总输出).
   const battle = state?.battleSimulation;
@@ -1098,7 +1165,6 @@ export function observation(state, data = {}, { env = process.env, detail = 'ful
       ...(stale ? { stale: true, stale_reason: `battle.current.round=${current.round} but the match is at round ${pub.round ?? null}` } : {}),
     };
   }
-  if (pub.phase === 'PREP') obs.checks = prepChecks(obs, data, pub);
   const comms = commsView(pub, state?.messages, state?.lastEmote, myId);
   if (comms) obs.comms = comms;
   if (connection.reconnecting) obs.reconnecting = true;
@@ -1117,8 +1183,10 @@ export function observation(state, data = {}, { env = process.env, detail = 'ful
   // The frame stays in `last` after the room moves on; this phase is what says it still describes the match.
   if (pub.phase === 'RESULT' && isObject(last['m.result'])) obs.result = resultView(data, last['m.result']);
   if (isObject(pub.rerollVote)) obs.reroll_vote = rerollVote(pub, myId);
-  if (pub.phase === 'BAND_DRAFT') obs.band_draft = bandDraft(data, pub, room, priv.playerId);
-  if (pub.phase === 'SP_DRAFT' && isObject(pub.sp)) obs.sp_draft = spDraft(pub, priv.playerId, data, scale);
+  if (pub.phase === 'BAND_DRAFT') obs.band_draft = bandDraft(data, pub, room, myId);
+  if (pub.phase === 'SP_DRAFT' && isObject(pub.sp)) obs.sp_draft = spDraft(pub, myId, data, scale);
+  addChoiceActions(obs, pub, priv, data, myId, serverClock);
+  if (pub.phase === 'PREP') obs.checks = prepChecks(obs, data, pub);
 
   if (obs.battle && !includeReport) delete obs.battle.report;
   if (!includeField) delete obs.field;
@@ -1166,6 +1234,7 @@ function compactBattle(battle) {
 function compactObservation(obs, data, rangeOf) {
   const catalog = {};
   const staticKeys = new Set(['name', 'tier', 'prof', 'pos', 'hp', 'atk', 'def', 'res', 'block', 'hit_fly', 'dmg', 'cost', 'bonds', 'trait', 'desc', 'use', 'token', 'range', 'skill']);
+  for (const key of ['mergeable', 'merge_count', 'upgrade', 'fuse_with', 'fuse_result', 'equip_slots', 'ranged_only', 'can_place_on_ranged']) staticKeys.add(key);
   const instance = (area) => (piece) => {
     if (piece.empty) return piece;
     catalog[`${piece.kind}:${piece.id}`] = pruned(pieceInfo(data, piece.kind, piece.id, rangeOf), PIECE_DEFAULTS);

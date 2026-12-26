@@ -14,6 +14,9 @@ import { createGuide } from './guide.js';
 import { reviewMatch } from './review.js';
 import { createObservationLog } from './observe-log.js';
 import { observation } from './observation.js';
+import { DECISION_ACTIONS, waitForDecision, waitForRoomView } from './choices.js';
+import { selectedVersion } from './version.js';
+import { PREP_ACTIONS, actionHint, createPrepBatch, currentTurn, inventoryChanges, matchClock, readyNote, waitForChange } from './prep-batch.js';
 import { ACTIONS, ACTION_TYPES, actionCatalog, toolNameFor } from './protocol.js';
 
 const ACTION_TYPE = z.enum(ACTION_TYPES);
@@ -38,16 +41,10 @@ function result(value, isError = false) {
 
 async function runSafe(fn) {
   try { return result(await fn()); }
-  catch (error) { return result({ ok: false, error: error instanceof Error ? error.message : String(error) }, true); }
-}
-
-/** A ready player can still take it back: funds left over are worth saying before the prep ends. */
-function withFundsNote(reply, client, data) {
-  const priv = client.snapshot(false)?.last?.['m.private'] ?? {};
-  const funds = Number(priv.funds) || 0;
-  const kept = data.config?.economy?.leftoverFundsKeptByBands;
-  if (funds <= 0 || (Array.isArray(kept) && kept.includes(priv.bandId))) return reply;
-  return { ...reply, funds_left: funds, note: `资金 ${funds} 在休整期结束时清零。g.ready 传 ready:false 可以撤回就绪，用完再就绪。` };
+  catch (error) {
+    return result({ ok: false, error: error instanceof Error ? error.message : String(error),
+      ...(error?.serverCode ? { code: error.serverCode } : {}), ...error?.hint }, true);
+  }
 }
 
 /**
@@ -63,13 +60,59 @@ export function registerTools(server, client, { env = process.env, gameData = ga
   }, async ({ name }) => runSafe(() => client.connect(name || undefined)));
 
   const observeLog = createObservationLog();
+  // Online reference calls need the server's default version even before joining a room.
+  // An explicitly configured data directory remains available offline.
+  async function referenceData() {
+    if (client.connectPromise || (!client.welcome && !env.STRONGHOLD_DATA_DIR?.trim())) await client.connect();
+    return gameData();
+  }
+  const batch = createPrepBatch(client);
+  let singleBusy = false;
+  async function singleAction(type, fields, options) {
+    if (batch.busy || singleBusy) throw new Error('Another player action is in progress');
+    singleBusy = true;
+    batch.invalidate();
+    const before = currentTurn(client);
+    try {
+      const reply = await client.action(type, fields, options);
+      if (!reply.reply) return reply;
+      if (['room.create', 'room.join', 'room.spectate', 'room.start'].includes(type)) {
+        const updated = await waitForRoomView(client, type, fields, before, Math.min(options.timeoutMs ?? 3000, 3000));
+        if (!updated) return { ...reply, updated, note: '服务器已接受，房间状态还未同步，请再次观察。' };
+        const room = client.last['room.state'];
+        return { ...reply, updated, room: room.code, version: selectedVersion(client).id,
+          ...(room.inMatch ? { phase: client.last['m.public']?.phase } : {}) };
+      }
+      if (type === 'g.ready' && fields.ready) {
+        return { ...reply, ...readyNote(before, await gameData().catch(() => ({}))) };
+      }
+      if (before.active && PREP_ACTIONS.includes(type) && type !== 'g.ready') {
+        const visible = await waitForChange(client, before, before.own, { type, fields });
+        const now = client.last['m.private'];
+        return { ...reply, verified: !!visible, ...(visible && now ? inventoryChanges(before.own, now) : {}),
+          ...(type === 'g.move' && visible ? { piece: visible } : {}) };
+      }
+      if (DECISION_ACTIONS.has(type) && before.pub && before.own) {
+        const updated = await waitForDecision(client, type, fields, before, Math.min(options?.timeoutMs ?? 1500, 1500));
+        const now = client.last['m.private'];
+        return { ...reply, updated, ...(updated && now && before.active ? inventoryChanges(before.own, now) : {}) };
+      }
+      return reply;
+    } catch (error) {
+      if (error.serverCode && type === 'g.move') error.hint = actionHint({ type, fields }, before, await gameData().catch(() => ({})));
+      throw error;
+    } finally {
+      singleBusy = false;
+    }
+  }
   // The last response this session handed out. A call without `since` in the same round and phase is answered against
   // it: the agent already holds that response, and repeating the whole match after every action is what filled its
   // context (a dsh match: 85 whole observations, 87% of all tool output).
   let lastSent = null;
+  for (const event of ['welcome', 'room.left', 'socket.close']) client.on(event, () => { lastSent = null; });
   server.registerTool('stronghold_observe', {
     title: 'Observe the match',
-    description: 'Read the match. Check connected and has_frames first. detail="compact" (default) puts static stats once per kind:id in catalog and leaves out default values (an absent flag is false); "full" joins stats onto every instance. The first observe of each round and phase is the whole observation. A later one in the same round and phase returns only what changed since your previous observe (or since the rev you pass as since): sections listed in unchanged are as in that response, removed keys are gone, catalog and messages hold only new entries. resync:true asks for the whole observation, e.g. after your conversation was summarized; a response with resync:true is a whole observation. includeField/includeReport=false omit those sections. During a match, tell the user in plain text what you are doing: one or two sentences in the same reply as your next tool call.',
+    description: 'Read room version, phase, choices, clock.remaining_ms and player state. Check connected and has_frames. Compact (default) puts static records in catalog. Full joins stats onto pieces. Repeated reads in a phase return changes since your previous observe or since the requested rev. Retain unchanged sections and drop removed ones. Set resync:true for a whole snapshot. includeField/includeReport=false omit those sections. In PREP pass the latest rev to stronghold_action_batch.',
     inputSchema: z.object({
       detail: z.enum(['full', 'compact']).optional(),
       since: z.number().int().min(1).optional(),
@@ -78,26 +121,42 @@ export function registerTools(server, client, { env = process.env, gameData = ga
       includeReport: z.boolean().optional(),
     }),
   }, async ({ detail = 'compact', since, resync = false, includeField, includeReport } = {}) => runSafe(async () => {
-    const state = client.snapshot(false);
     let data = {};
     let dataError = null;
     try { data = await gameData(); } catch (error) { dataError = error instanceof Error ? error.message : String(error); }
+    const state = client.snapshot(false);
     const obs = observation(state, data, { env, detail, includeField, includeReport, attackRange: client.attackRangeGrid });
     // Without the data files the frames still render; only the joined names and stats are blank.
     if (dataError) obs.data_error = dataError;
-    const signature = JSON.stringify([detail, includeField !== false, includeReport !== false]);
+    const signature = JSON.stringify([detail, includeField !== false, includeReport !== false, obs.room.code, obs.room.version,
+      state.last['room.state']?.content?.cs, state.last['m.public']?.matchId]);
     const samePhase = lastSent && lastSent.signature === signature && lastSent.round === obs.round && lastSent.phase === obs.phase;
     const base = resync ? null : since ?? (samePhase ? lastSent.rev : null);
     const out = observeLog(obs, { signature, since: base });
     lastSent = { rev: out.rev, round: obs.round, phase: obs.phase, signature };
-    return out;
+    if (!singleBusy && !dataError) batch.remember(out.rev, data);
+    else batch.invalidate();
+    const clock = matchClock(state.last['m.public'], state.connection.frameAgesMs?.['m.public'], state.connection.connected);
+    return { ...out, clock };
+  }));
+
+  server.registerTool('stronghold_action_batch', {
+    title: 'Execute preparation actions in order',
+    description: 'Submit 1–16 explicit PREP actions for the latest observe rev. Movement verifies uid, tile and direction. Keep g.refresh and g.ready {ready:true} last. Stops on rejection, unconfirmed effects, changed choices, expired clock or stale state. Accepted steps stay applied. Observe again before another batch.',
+    inputSchema: z.object({
+      rev: z.number().int().min(1),
+      actions: z.array(z.object({ type: z.enum(PREP_ACTIONS), fields: z.record(z.string(), z.unknown()).default({}) })).min(1).max(16),
+    }),
+  }, async ({ rev, actions }) => runSafe(() => {
+    if (singleBusy) throw new Error('Another player action is in progress');
+    return batch.execute(rev, actions);
   }));
 
   server.registerTool('stronghold_lookup', {
     title: 'Look up a game record',
     description: 'The full game-data record behind one id: a chess piece (chess_…), an item (item_…), a strategy band (band_…), an enemy key, a token, or a bond (kind: "bond" — thresholds, description and members).',
     inputSchema: z.object({ id: z.string().min(1), kind: z.enum(['chess', 'item', 'enemy', 'token', 'band', 'bond']).optional() }),
-  }, async ({ id, kind }) => runSafe(async () => lookup(await gameData(), id, kind ?? null)));
+  }, async ({ id, kind }) => runSafe(async () => lookup(await referenceData(), id, kind ?? null)));
 
   const guide = createGuide();
   server.registerTool('stronghold_guide', {
@@ -107,13 +166,21 @@ export function registerTools(server, client, { env = process.env, gameData = ga
       topic: z.enum(['auto', 'tutorial', 'bands', 'bonds']).optional(),
       ids: z.array(z.string()).optional(),
     }),
-  }, async ({ topic, ids } = {}) => runSafe(async () => guide(client.snapshot(false), await gameData(), { topic, ids: ids ?? [] })));
+  }, async ({ topic, ids } = {}) => runSafe(async () => {
+    const data = await referenceData();
+    return guide(client.snapshot(false), data, { topic, ids: ids ?? [] });
+  }));
 
   server.registerTool('stronghold_review', {
     title: 'Review this match',
     description: 'Numbers for reviewing the latest match, during it or after the settlement: every round\'s level, line-up, bonds, LP lost and leaks, the rounds that cost the most, every seat\'s result, and the gaps to the built-in AI\'s reference curve (findings).',
     inputSchema: z.object({}),
-  }, async () => runSafe(async () => reviewMatch(client.matchLog, await gameData())));
+  }, async () => runSafe(async () => {
+    const log = client.matchLog;
+    const match = log?.lines.find(line => line.type === 'match');
+    const version = match?.version ? { id: match.version, cs: match.content } : null;
+    return reviewMatch(log, await gameData(version));
+  }));
 
   server.registerTool('stronghold_state', {
     title: 'Read Stronghold state',
@@ -143,8 +210,7 @@ export function registerTools(server, client, { env = process.env, gameData = ga
       timeoutMs: z.number().int().min(100).max(120000).optional(),
     }),
   }, async ({ type, fields, waitForReply, timeoutMs }) => runSafe(async () => {
-    const reply = await client.action(type, fields || {}, { waitForReply, timeoutMs });
-    return type === 'g.ready' && fields?.ready !== false ? withFundsNote(reply, client, await gameData().catch(() => ({}))) : reply;
+    return singleAction(type, fields || {}, { waitForReply, timeoutMs });
   }));
 
   if (toolMode(env) === 'full') {
@@ -154,7 +220,7 @@ export function registerTools(server, client, { env = process.env, gameData = ga
         title: type,
         description: `${description} This sends the real browser protocol action ${type}.`,
         inputSchema: z.object({ fields: FIELD_SCHEMA }),
-      }, async ({ fields }) => runSafe(() => client.action(type, fields || {}, { waitForReply: !type.startsWith('b.') })));
+      }, async ({ fields }) => runSafe(() => singleAction(type, fields || {}, { waitForReply: !type.startsWith('b.') })));
     }
   }
 

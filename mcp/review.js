@@ -6,6 +6,8 @@
  * across matches. `findings` state gaps as facts; what to change is the player's call.
  */
 
+import { fundsAfterPrep } from './funds.js';
+
 /**
  * The built-in AI, measured with the real engine: mean of the alive seats at the start of each fight, co-op ABYSS with 3
  * seats, 4 seeds, no rehearsal. Later rounds count survivors only. It is a reference for pace, a competent line of play
@@ -49,7 +51,8 @@ function roundSpans(rounds) {
   return spans.map(({ from, to }) => (from === to ? `第 ${from} 回合` : `第 ${from}～${to} 回合`)).join('、');
 }
 
-function roundView(line, battle, data) {
+function roundView(line, battle, data, match) {
+  const rule = fundsAfterPrep(data, line.band, line.command_effect, match.vanilla);
   const chessName = (id) => data.chess?.[id]?.name ?? id;
   const bondName = (id) => data.bonds?.[id]?.name ?? id;
   const board = list(line.board).filter((piece) => piece.kind === 'chess');
@@ -62,12 +65,14 @@ function roundView(line, battle, data) {
     lp: orNull(line.lp),
     lp_lost: null,
     level: orNull(line.level),
-    funds_left: list(data.config?.economy?.leftoverFundsKeptByBands).includes(line.band) ? 0 : orNull(line.funds_left),
+    funds_left: rule === 'carry' ? 0 : rule === 'reset' ? orNull(line.funds_left) : null,
+    funds_at_end: orNull(line.funds_left),
+    funds_after_prep: rule,
     deployed: orNull(line.deploy_count),
     deploy_cap: orNull(line.deploy_cap),
     elites: board.filter((piece) => piece.golden || data.chess?.[piece.id]?.isGolden).length,
     items_on_board: board.reduce((sum, piece) => sum + list(piece.items).length, 0),
-    items_in_hand: list(line.hand).filter((piece) => piece.kind === 'item').length,
+    items_in_hand: [...list(line.hand), ...list(line.temp)].filter((piece) => piece.kind === 'item').length,
     lineup: board.map((piece) => chessName(piece.id)),
     active_bonds: bonds.filter((b) => b.active).sort((a, b) => (b.layers ?? 0) - (a.layers ?? 0))
       .map((b) => ({ bond: bondName(b.id), count: b.count, tier: b.tier, layers: b.layers })),
@@ -100,13 +105,13 @@ function seatView(player, data) {
   };
 }
 
-function findingsOf(rounds) {
+function findingsOf(rounds, comparable) {
   const findings = [];
   const span = (test, text) => {
     const hits = rounds.filter(test).map((r) => r.round);
     if (hits.length) findings.push(`${roundSpans(hits)}${text}`);
   };
-  const ref = (r) => AI_CURVE[r.round];
+  const ref = (r) => comparable && AI_CURVE[r.round];
   span((r) => r.level != null && ref(r) && r.level + 0.25 < ref(r).level, '调度中心等级低于参考曲线');
   span((r) => r.round >= FULL_BOARD_FROM && r.deployed != null && r.deploy_cap != null && r.deployed < r.deploy_cap, '场上没有站满');
   span((r) => ref(r) && r.elites + 1 < ref(r).elites, '精锐数比参考曲线少 1 个以上');
@@ -137,7 +142,8 @@ export function reviewMatch(log, data = {}) {
   // A 联防 round has a second battle line; the seat's own fight is the one the lineup went into.
   const battles = new Map();
   for (const line of lines) if (line.type === 'battle' && line.kind !== 'unite' && !battles.has(line.round)) battles.set(line.round, line);
-  const rounds = lines.filter((line) => line.type === 'round').map((line) => roundView(line, battles.get(line.round), data));
+  const rounds = lines.filter((line) => line.type === 'round').map((line) => roundView(line, battles.get(line.round), data, match));
+  const comparable = !data.config?.version && match.vanilla !== false && match.difficulty === 'ABYSS';
   rounds.forEach((round, i) => {
     const after = rounds[i + 1]?.lp ?? me?.lp;
     if (round.lp != null && after != null) round.lp_lost = Math.max(0, round.lp - after);
@@ -152,6 +158,7 @@ export function reviewMatch(log, data = {}) {
     available: true,
     match: {
       id: log.id,
+      version: match.version,
       mode: orNull(match.mode),
       difficulty: orNull(match.difficulty),
       stage: orNull(match.stage),
@@ -169,13 +176,13 @@ export function reviewMatch(log, data = {}) {
       boss_damage: myBoss,
       boss_damage_share: teamBoss > 0 && myBoss != null ? Number((myBoss / teamBoss).toFixed(3)) : null,
     },
-    findings: findingsOf(rounds),
+    findings: findingsOf(rounds, comparable),
     turning_points: worst.map(({ round, lp_lost, leaked, lineup, top_damage }) => ({ round, lp_lost, leaked, lineup, top_damage })),
     rounds,
     seats,
-    benchmark: {
+    benchmark: comparable ? {
       source: '内置 AI 实测的平均值：同盟 ABYSS，3 座，4 个种子，后期回合只含存活者',
       rounds: Object.fromEntries(rounds.filter((r) => AI_CURVE[r.round]).map((r) => [r.round, AI_CURVE[r.round]])),
-    },
+    } : null,
   };
 }
