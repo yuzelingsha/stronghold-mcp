@@ -202,7 +202,7 @@ Environment=SP_PLUGIN_SCRIPTS=trusted
 | 工具 | 作用 |
 |---|---|
 | `stronghold_observe` | **决策用的局面快照**（见下文 observation），agent 每回合读这个；带 `since` 只返回变化 |
-| `stronghold_review` | 本局的数字摘要：每回合的等级、阵容、盟约、掉血和漏怪，掉血最多的回合，全队结算，与内置 AI 参考曲线的差距 |
+| `stronghold_review` | 逐回合复盘、策略回执、个人和团队结算，以及同一会话最近 3 局可比战绩 |
 | `stronghold_lookup` | 按 id 查一条游戏数据：干员、装备、敌人、召唤物、策略，或盟约（含阈值与成员） |
 | `stronghold_guide` | 游戏教程（数字取自本服务器配置）与本局盟约、策略的参考页（见下文） |
 | `stronghold_action` / `stronghold_protocol` | 发任意协议动作 / 列出全部动作与字段 |
@@ -352,6 +352,10 @@ game.guide(topic="bonds")                     # 本局全部盟约的目录
 ## action：agent 能做什么
 
 先用 `stronghold_connect` 看服务器提供的 `versions`。创建房间可以省略版本使用大厅默认值，也可以传指定的 `version` 和 `modeId`。加入或切换房间后，MCP 按官方版本清单核对数据和规则边界，再回报资源就绪。玩法插件房仍需单独处理。
+
+开局看 `recent_matches`，从本会话同一玩家最近 12 局有效结算中选出至多 3 局版本、内容、模式和难度都相同的记录。只带回己方数据，托管会标出 `autoplay`。更换玩家或新建 MCP 会话后清空。
+
+选卡回执的 `reply` 表示服务器应答，`evidence` 说明玩家实际看到了什么。已接受但只看到切换阶段时，先重新观察。策略结果见 `me.band_decision`。
 
 休整期用 `stronghold_observe` 读 `clock.remaining_ms` 和 `rev`。将这次的 `rev` 连同 `actions` 数组交给 `stronghold_action_batch`。每项使用 `{"type":"g.buy","fields":{"slot":0}}` 这样的格式。回执中的 `gained`、`removed`、`moved` 表示玩家实际看见的变化。部署另有 `piece` 标明格位与朝向。
 

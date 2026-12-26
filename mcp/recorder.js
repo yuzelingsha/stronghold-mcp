@@ -17,6 +17,7 @@
 import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { bandDecision } from './choices.js';
 
 const RECORD_VERSION = 1;
 /** The phases a lineup goes to battle in. UNITE is left out: it fights with the lineup COMBAT recorded. */
@@ -62,10 +63,11 @@ function matchLine(client, frame) {
     content: orNull(room.content?.cs ?? client.welcome?.content?.vanilla),
     version: room.version ?? frame.version ?? 'act2autochess',
     vanilla: orNull(room.content?.vanilla),
-    mode: orNull(frame.modeId),
-    difficulty: orNull(frame.difficulty),
+    mode: frame.modeId ?? room.content?.modeId ?? room.modeId ?? null,
+    difficulty: frame.difficulty ?? room.difficulty ?? null,
     stage: orNull(frame.stageId),
     boss: orNull(frame.bossId),
+    band_decision: bandDecision(frame, client.last['m.private'], client.acceptedBand),
     hidden_boss: orNull(frame.hiddenBossId),
     last_round: orNull(frame.lastRound),
     boss_round: orNull(frame.bossRound),
@@ -90,6 +92,7 @@ function roundLine(client, pub) {
     funds: orNull(priv.funds),
     level: orNull(priv.shop?.level),
     band: orNull(priv.bandId),
+    autoplay: !!pub.players?.find(p => p.playerId === client.playerId)?.autoplay,
     command_effect: orNull(priv.command?.effectId),
     deploy_count: orNull(priv.deployCount),
     deploy_cap: orNull(priv.deployCap),
@@ -139,6 +142,7 @@ function resultLine(client, raw) {
       seat: orNull(p.seat),
       bot: orNull(p.isBot),
       left: orNull(p.left),
+      takeover: Number.isInteger(p.aiTakeoverRound),
       alive: orNull(p.alive),
       victory: orNull(p.victory),
       rounds_passed: orNull(p.roundsPassed),
@@ -159,6 +163,57 @@ function resultLine(client, raw) {
       })),
     })),
   };
+}
+
+// Keep only this seat's numeric results and game ids. Never carry a chat message,
+// player name, room code, opponent's lineup or arbitrary plugin text into another game.
+const historyKey = match => JSON.stringify([match.version, match.content, match.mode, match.difficulty]);
+const HISTORY_LIMIT = 12;
+
+// Only attribute a drop to one fight when its two LP readings are adjacent.
+export function roundLoss(log, round, next, me) {
+  if (!Number.isInteger(round.round) || round.lp == null) return null;
+  const after = log.settledLp?.[round.round] ?? (next ? (next.round === round.round + 1 ? next.lp : null)
+    : (round.round === (me?.eliminated_round ?? me?.rounds_passed) ? me?.lp : null));
+  return after == null ? null : Math.max(0, round.lp - after);
+}
+
+function rememberResult(client, result) {
+  const { lines } = client.matchLog;
+  const match = lines[0];
+  const me = result.players.find(p => p.me);
+  if (!me || me.left || me.bot || me.takeover || match.test || result.test || match.train
+    || !match.mode || !match.content || match.vanilla === false || !me.band) return;
+  const rounds = lines.filter(line => line.type === 'round' && line.alive && Number.isInteger(line.round));
+  if (!rounds.length) return;
+  let loss = null;
+  for (let i = 0; i < rounds.length; i++) {
+    const r = rounds[i];
+    const lost = roundLoss(client.matchLog, r, rounds[i + 1], me);
+    if (lost == null || lost <= (loss?.lp_lost ?? 0)) continue;
+    const battle = lines.find(b => b.type === 'battle' && b.round === r.round && b.kind !== 'unite');
+    loss = { round: r.round, lp_lost: lost, level: r.level, deployed: r.deploy_count,
+      cap: r.deploy_cap, leaks: battle?.report?.leaks ?? null };
+  }
+  const bonds = me.bonds.filter(b => b.active).sort((a, b) => b.layers - a.layers).slice(0, 2);
+  client.recentMatches.unshift({ key: historyKey(match), stage: match.stage, band: me.band, victory: me.victory,
+    rounds_passed: me.rounds_passed, leaks: me.stats.leaks ?? null, worst_round: loss,
+    autoplay: rounds.some(r => r.autoplay), bonds: bonds.map(b => ({ id: b.id, layers: b.layers })) });
+  client.recentMatches.length = Math.min(client.recentMatches.length, HISTORY_LIMIT);
+}
+
+export function recentMatches(client, data = {}, match = null) {
+  if (!client.recentMatches?.length || client.historyPlayer !== client.playerId) return [];
+  const room = client.last['room.state'];
+  if (!match && !room) return [];
+  const target = match ?? matchLine(client, room.inMatch ? client.last['m.public'] ?? {} : {});
+  if (target.train || target.test || target.vanilla === false || !target.mode) return [];
+  const wanted = historyKey(target);
+  return client.recentMatches.filter(entry => entry.key === wanted).slice(0, 3)
+    .map(({ key, band, bonds, ...entry }) => ({
+      ...entry, band, band_name: data.bands?.[band]?.name,
+      bonds: bonds.map(b => ({ ...b, name: data.bonds?.[b.id]?.name })),
+    }));
 }
 
 /** `2026-10-31T06:25:39.123Z` -> `20261031T062539Z`: the file names sort by start time. */
@@ -185,10 +240,22 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
   const status = dir ? (client.recorder = { dir, match: null, file: null, records: 0, error: null }) : null;
   /** The match being written; null between matches. `status` and `client.matchLog` keep the last one for a review. */
   let current = null;
-  /** The seed of the last settlement written: a resync in the lobby replays its frame. */
+  /** A reconnect may replay the last result. A fixed seed alone is not a match id. */
   let settled = null;
+  let matchId = null;
+  client.recentMatches = [];
+  client.historyPlayer = client.playerId;
   /** The latest state of the prep under way: the round line it will become, and the funds left in it. */
   let prep = null;
+
+  client.on('welcome', frame => {
+    if (client.historyPlayer !== frame.playerId) {
+      current = prep = settled = matchId = null;
+      client.matchLog = client.acceptedBand = null;
+      client.recentMatches = [];
+      client.historyPlayer = frame.playerId;
+    }
+  });
 
   function append(line) {
     const record = { v: RECORD_VERSION, match: current.id, at: new Date(now()).toISOString(), ...line };
@@ -208,7 +275,7 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
   function open(frame) {
     const id = `${stamp(now())}-${randomBytes(3).toString('hex')}`;
     current = { id, file: dir ? join(dir, `${id}.jsonl`) : null, round: 0, seen: new Set(), unwritten: [] };
-    client.matchLog = { id, lines: [] };
+    client.matchLog = { id, lines: [], settledLp: {} };
     if (status) Object.assign(status, { match: id, file: current.file, records: 0 });
     append(matchLine(client, frame));
   }
@@ -243,7 +310,11 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
   const recordRound = guarded(() => {
     const pub = client.last['m.public'];
     const priv = client.last['m.private'];
-    if (!priv || !pub) return;
+    if (pub?.matchId && pub.matchId !== matchId) {
+      current = prep = null;
+      matchId = pub.matchId;
+    }
+    if (!priv || !pub || priv.playerId !== client.playerId) return;
     if (pub.phase === 'PREP') {
       prep = { line: { ...roundLine(client, { ...pub, phase: battlePhaseAfter(pub) }), funds_left: orNull(priv.funds) } };
       return;
@@ -261,6 +332,12 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
       if (!current) open(pub);
       closePrep();
     }
+    // SETTLE already includes the charge after any 联防. Capture it now: waiting
+    // for the next battle hides the loss throughout the next preparation.
+    if (current && pub.phase === 'SETTLE' && pub.round === current.round) {
+      const lp = pub.players?.find(p => p.playerId === client.playerId)?.lp;
+      if (Number.isFinite(lp)) client.matchLog.settledLp[pub.round] = lp;
+    }
   });
   client.on('m.public', recordRound);
   client.on('m.private', recordRound);
@@ -276,18 +353,23 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
   }));
 
   client.on('m.result', guarded((result) => {
-    if (!current && result.seed != null && result.seed === settled) return;
+    const identity = result.matchId ?? result.seed;
+    if (identity != null && identity === settled && (result.matchId || !current)) return;
+    if (current && result.matchId && matchId && result.matchId !== matchId) return;
     if (!current) open(client.last['m.public'] ?? result);
-    append(resultLine(client, result));
-    settled = result.seed ?? null;
-    current = null;
-    prep = null;
+    const line = resultLine(client, result);
+    try {
+      append(line);
+    } finally {
+      settled = identity ?? null;
+      current = prep = null;
+      rememberResult(client, line);
+    }
   }));
 
-  client.on('room.left', () => {
-    current = null;
-    prep = null;
-  });
+  const resetMatch = () => { current = prep = matchId = null; };
+  client.on('match.changed', resetMatch);
+  client.on('room.left', resetMatch);
 
   return status;
 }

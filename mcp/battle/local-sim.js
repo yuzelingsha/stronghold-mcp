@@ -343,13 +343,19 @@ export function attachLocalBattleClient(client, getSim, options = {}) {
     for (const entry of battles.values()) stop(entry);
   });
 
-  // The runner's status outlives a battle by design; it ends with the room it described.
-  client.on('room.left', () => {
+  function clearMatch() {
     starting.clear();
+    for (const entry of battles.values()) stop(entry);
+    Object.assign(status, { current: null, lastResult: null, report: null, declined: null });
+    if (status.ready) status.error = null;
+  }
+  // The next game in this room can keep the loaded engine, never the last battle.
+  client.on('match.changed', clearMatch);
+  client.on('room.left', () => {
+    clearMatch();
     resetVersion();
     simPromise = null;
-    for (const entry of battles.values()) stop(entry);
-    Object.assign(status, { current: null, lastResult: null, report: null, declined: null, ready: false, source: null, fingerprint: null, error: null });
+    Object.assign(status, { ready: false, source: null, fingerprint: null, error: null });
   });
 
   // `status` is what goes into a snapshot, so it must stay plain JSON — the awaitable handle is

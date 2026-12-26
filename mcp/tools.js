@@ -12,9 +12,10 @@ import { z } from 'zod';
 import { gameDataSource, lookup } from './gamedata.js';
 import { createGuide } from './guide.js';
 import { reviewMatch } from './review.js';
+import { recentMatches } from './recorder.js';
 import { createObservationLog } from './observe-log.js';
 import { observation } from './observation.js';
-import { DECISION_ACTIONS, waitForDecision, waitForRoomView } from './choices.js';
+import { DECISION_ACTIONS, bandDecision, waitForDecision, waitForRoomView } from './choices.js';
 import { selectedVersion } from './version.js';
 import { PREP_ACTIONS, actionHint, createPrepBatch, currentTurn, inventoryChanges, matchClock, readyNote, waitForChange } from './prep-batch.js';
 import { ACTIONS, ACTION_TYPES, actionCatalog, toolNameFor } from './protocol.js';
@@ -80,7 +81,10 @@ export function registerTools(server, client, { env = process.env, gameData = ga
         const updated = await waitForRoomView(client, type, fields, before, Math.min(options.timeoutMs ?? 3000, 3000));
         if (!updated) return { ...reply, updated, note: '服务器已接受，房间状态还未同步，请再次观察。' };
         const room = client.last['room.state'];
+        const data = type === 'room.start' && client.recentMatches?.length ? await gameData().catch(() => ({})) : {};
+        const recent = type === 'room.spectate' ? [] : recentMatches(client, data);
         return { ...reply, updated, room: room.code, version: selectedVersion(client).id,
+          ...(recent.length ? { recent_matches: recent } : {}),
           ...(room.inMatch ? { phase: client.last['m.public']?.phase } : {}) };
       }
       if (type === 'g.ready' && fields.ready) {
@@ -93,12 +97,20 @@ export function registerTools(server, client, { env = process.env, gameData = ga
           ...(type === 'g.move' && visible ? { piece: visible } : {}) };
       }
       if (DECISION_ACTIONS.has(type) && before.pub && before.own) {
-        const updated = await waitForDecision(client, type, fields, before, Math.min(options?.timeoutMs ?? 1500, 1500));
-        const now = client.last['m.private'];
-        return { ...reply, updated, ...(updated && now && before.active ? inventoryChanges(before.own, now) : {}) };
+        if (type === 'g.band' && before.pub.matchId && client.ws === before.socket) {
+          client.acceptedBand = { matchId: before.pub.matchId, playerId: before.own.playerId, bandId: fields.bandId };
+        }
+        const decision = await waitForDecision(client, type, fields, before, Math.min(options?.timeoutMs ?? 1500, 1500));
+        const now = currentTurn(client);
+        const samePrep = before.active && now.active && before.socket === now.socket && before.key === now.key;
+        return { ...reply, ...decision, ...(decision.updated && samePrep ? inventoryChanges(before.own, now.own) : {}) };
       }
       return reply;
     } catch (error) {
+      if (type === 'g.band' && before.pub && client.ws === before.socket && client.last['m.public']?.matchId === before.pub.matchId) {
+        error.hint = { evidence: error.serverCode ? 'rejected' : 'unconfirmed',
+          band_decision: bandDecision(client.last['m.public'], client.last['m.private'], client.acceptedBand) };
+      }
       if (error.serverCode && type === 'g.move') error.hint = actionHint({ type, fields }, before, await gameData().catch(() => ({})));
       throw error;
     } finally {
@@ -125,7 +137,11 @@ export function registerTools(server, client, { env = process.env, gameData = ga
     let dataError = null;
     try { data = await gameData(); } catch (error) { dataError = error instanceof Error ? error.message : String(error); }
     const state = client.snapshot(false);
-    const obs = observation(state, data, { env, detail, includeField, includeReport, attackRange: client.attackRangeGrid });
+    const obs = observation(state, data, { env, detail, includeField, includeReport, attackRange: client.attackRangeGrid, acceptedBand: client.acceptedBand });
+    if (obs.room.code && (!obs.room.in_match || ['INFO_CHECK', 'BAND_DRAFT'].includes(obs.phase))) {
+      const recent = recentMatches(client, data);
+      if (recent.length) obs.recent_matches = recent;
+    }
     // Without the data files the frames still render; only the joined names and stats are blank.
     if (dataError) obs.data_error = dataError;
     const signature = JSON.stringify([detail, includeField !== false, includeReport !== false, obs.room.code, obs.room.version,
@@ -173,13 +189,17 @@ export function registerTools(server, client, { env = process.env, gameData = ga
 
   server.registerTool('stronghold_review', {
     title: 'Review this match',
-    description: 'Numbers for reviewing the latest match, during it or after the settlement: every round\'s level, line-up, bonds, LP lost and leaks, the rounds that cost the most, every seat\'s result, and the gaps to the built-in AI\'s reference curve (findings).',
+    description: 'Review this session’s latest match, rounds, lineup, LP lost, leaks and turning points. Includes personal and team results, band_decision and up to three comparable settled matches (recent_matches).',
     inputSchema: z.object({}),
   }, async () => runSafe(async () => {
     const log = client.matchLog;
     const match = log?.lines.find(line => line.type === 'match');
     const version = match?.version ? { id: match.version, cs: match.content } : null;
-    return reviewMatch(log, await gameData(version));
+    let data = {}, dataError;
+    try { data = await gameData(version); }
+    catch (error) { dataError = error instanceof Error ? error.message : String(error); }
+    const review = reviewMatch(log, data);
+    return { ...review, recent_matches: recentMatches(client, data, match), ...(dataError ? { data_error: dataError } : {}) };
   }));
 
   server.registerTool('stronghold_state', {

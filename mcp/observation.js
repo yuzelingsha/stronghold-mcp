@@ -35,7 +35,7 @@
  */
 
 import { EMOTES, EMOTE_REPLIES, LAYER_REFERENCE } from './guide-notes.js';
-import { addChoiceActions } from './choices.js';
+import { addChoiceActions, bandDecision } from './choices.js';
 import { fundsAfterPrep, fundsNote } from './funds.js';
 import { selectedVersion } from './version.js';
 
@@ -1013,7 +1013,7 @@ function recentMessages(messages, round) {
  * @param {{ env?: Record<string,string|undefined>, detail?: 'full'|'compact', includeField?: boolean, includeReport?: boolean, attackRange?: Function|null }} [options]
  *   attackRange: the game's own attackRangeGrid (client.attackRangeGrid); until the simulation is loaded, ranges are the records' stated ones
  */
-export function observation(state, data = {}, { env = process.env, detail = 'full', includeField = true, includeReport = true, attackRange = null } = {}) {
+export function observation(state, data = {}, { env = process.env, detail = 'full', includeField = true, includeReport = true, attackRange = null, acceptedBand = null } = {}) {
   const last = obj(state?.last);
   const pub = obj(last['m.public']);
   const priv = obj(last['m.private']);
@@ -1106,6 +1106,7 @@ export function observation(state, data = {}, { env = process.env, detail = 'ful
       lp: orNull(priv.lp),
       funds: orNull(priv.funds),
       band: orNull(priv.bandId),
+      band_decision: bandDecision(pub, priv, acceptedBand),
       funds_after_prep: fundsAfterPrep(data, priv.bandId, priv.command?.effectId, room.content?.vanilla),
       level: orNull(shopState.level),
       max_level: orNull(shopState.maxLevel),

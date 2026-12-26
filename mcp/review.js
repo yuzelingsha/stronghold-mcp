@@ -7,6 +7,7 @@
  */
 
 import { fundsAfterPrep } from './funds.js';
+import { roundLoss } from './recorder.js';
 
 /**
  * The built-in AI, measured with the real engine: mean of the alive seats at the start of each fight, co-op ABYSS with 3
@@ -93,6 +94,8 @@ function seatView(player, data) {
     seat: orNull(player.seat),
     me: !!player.me,
     bot: orNull(player.bot),
+    victory: orNull(player.victory),
+    rounds_passed: orNull(player.rounds_passed),
     band: data.bands?.[player.band]?.name ?? orNull(player.band),
     lp: orNull(player.lp),
     alive: orNull(player.alive),
@@ -143,10 +146,9 @@ export function reviewMatch(log, data = {}) {
   const battles = new Map();
   for (const line of lines) if (line.type === 'battle' && line.kind !== 'unite' && !battles.has(line.round)) battles.set(line.round, line);
   const rounds = lines.filter((line) => line.type === 'round').map((line) => roundView(line, battles.get(line.round), data, match));
-  const comparable = !data.config?.version && match.vanilla !== false && match.difficulty === 'ABYSS';
+  const comparable = !!data.config && !data.config.version && match.vanilla !== false && match.difficulty === 'ABYSS';
   rounds.forEach((round, i) => {
-    const after = rounds[i + 1]?.lp ?? me?.lp;
-    if (round.lp != null && after != null) round.lp_lost = Math.max(0, round.lp - after);
+    round.lp_lost = roundLoss(log, round, rounds[i + 1], me);
   });
 
   const seats = list(result?.players).map((player) => seatView(player, data)).sort((a, b) => Number(b.me) - Number(a.me));
@@ -159,6 +161,7 @@ export function reviewMatch(log, data = {}) {
     match: {
       id: log.id,
       version: match.version,
+      band_decision: orNull(match.band_decision),
       mode: orNull(match.mode),
       difficulty: orNull(match.difficulty),
       stage: orNull(match.stage),
@@ -171,6 +174,8 @@ export function reviewMatch(log, data = {}) {
       finished: !!result,
       victory: orNull(result?.victory),
       rounds_passed: orNull(result?.rounds_passed),
+      personal_victory: orNull(me?.victory),
+      personal_rounds_passed: orNull(me?.rounds_passed),
       reason: orNull(result?.reason),
       lp: orNull(me?.lp),
       boss_damage: myBoss,

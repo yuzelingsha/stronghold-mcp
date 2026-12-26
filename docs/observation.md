@@ -159,6 +159,7 @@ observation 里的所有帧都是「**最后一次收到的**」。因此一个�
 | `playerId` / `seat` / `alive` / `lp` | 身份与生命值。大厅里还没有 `m.private`，`playerId` 取自连接 |
 | `funds` | 当前资金 |
 | `band` | 选定的策略盟约 id |
+| `band_decision` | 生效策略 `band_id`、是否超时 `timed_out`、服务器确认和截止时间 `at_ms` / `deadline_ms`。来源 `submitted` 需同局本人请求获接受且选项一致，`timeout` 为服务器明确超时分配，其余为 `unknown` |
 | `level` / `max_level` / `upgrade_price` | 商店等级、上限、升一级的价钱（已满级时服务端给 `0`） |
 | `refresh_price` / `free_refreshes` | 刷新价（有免费刷新时服务端给 `0`）、剩余免费刷新次数 |
 | `shop_frozen` | 商店是否被冻结 |
@@ -166,7 +167,7 @@ observation 里的所有帧都是「**最后一次收到的**」。因此一个�
 | `ready` / `can_ready` | 是否已就绪；**`can_ready` 是服务端算好的** |
 | `stats` | 累计 `dmgDealt` / `kills` / `leaks` / `gold` / `refreshes` / `merges` |
 
-> `can_ready` 已经把「temp 整备区非空」和「有未处理的个人抉择」算进去了。
+> `can_ready` 已经考虑当前版本的暂存限制、个人抉择和指令选择。
 > **不要自己推这个条件**，直接读。
 
 ---
@@ -207,7 +208,7 @@ observation 里的所有帧都是「**最后一次收到的**」。因此一个�
 | `reward_offer` | 服务端 + 数据 | `m.private.shop.rewardOffer`。`source` 为 `merge`（晋升奖励）或 `special`；`queued` 是它后面还排着几个。`slots[]` 与数据文件连接，字段同 `shop`；`idx` 就是 `g.reward { idx }` 的参数。compact 下静态面板在 `catalog` |
 | `personal_choice` | 服务端 | `m.private.personalChoice`，带 `id` / `round` / `cards`。卡牌的名称和说明由服务端给出 |
 
-`can_ready` 只看临时整备区是否为空、`personal_choice` 是否已处理（`player/views.js:74`）。`reward_offer`（晋升奖励等）**不挡就绪**，
+先核对 `me.can_ready`，处理 `personal_choice`、`command_draft` 和阻挡就绪的暂存物品。`reward_offer`（晋升奖励等）**不挡就绪**，
 也不会在回合结束时作废，排在队列里留到之后再选。
 
 ---
@@ -288,7 +289,9 @@ observation 里的所有帧都是「**最后一次收到的**」。因此一个�
 | `options[].off_bonds` | 推导 | 策略依赖的盟约被本模式关闭（界面上的「本局禁用」），仍可选 |
 | `options[].taken_by` | 服务端 | 队友已选，不能再选 |
 
-用 `g.band { bandId }` 选择。
+用 `g.band { bandId }` 选择。开局和选策略时可参考 `recent_matches`，其中 `worst_round` 只计有相邻生命值记录的回合。
+
+选卡动作的 `reply` 是服务器应答。`evidence=observed` 表示看到了对应变化，此时 `updated=true`。`different_outcome` 表示实际结果不同，`phase_changed` 表示仅看到阶段推进，`pending` 表示仍在等变化，`session_changed` 表示原会话或对局已变化。已收到成功应答时不要重复提交。策略请求失败时，`rejected` 表示服务器明确拒绝，`unconfirmed` 表示没能确认请求结果。
 
 ## `sp_draft`（机变）
 

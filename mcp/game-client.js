@@ -98,6 +98,7 @@ export class StrongholdClient extends EventEmitter {
     this.frameAt = Object.create(null);
     /** This seat's newest emote of the match, { at, round }: the messages ring can drop it long before a round ends. */
     this.lastEmote = null;
+    this.lastMatch = null;
     /** Toasts, ticker lines, emotes, closures: what a human reads as it passes, kept across resyncs. */
     this.messages = [];
     this.nextMessageId = 1;
@@ -406,8 +407,32 @@ export class StrongholdClient extends EventEmitter {
     const { welcome } = this.last;
     this._clearCachedFrames();
     this.lastEmote = null;
+    this.lastMatch = null;
+    this.acceptedBand = null;
+    this.messages = this.messages.filter(entry => entry.frame.t === 'room.closed');
     if (welcome) this.last.welcome = welcome;
     this.emit('room.left');
+  }
+
+  // A replay after hello is still the same game. A rematch in the same room is
+  // different: the old report, scout and notices must not inform round one.
+  _trackMatch(pub) {
+    const last = this.lastMatch;
+    this.lastMatch = { id: pub.matchId, phase: pub.phase, player: this.playerId };
+    if (!last || !(last.player !== this.playerId || (last.id && pub.matchId && last.id !== pub.matchId)
+      || (last.phase === 'RESULT' && pub.phase !== 'RESULT'))) return;
+    this.lastEmote = this.acceptedBand = null;
+    this.messages = [];
+    // Normal broadcasts flush private first, while resync sends public first.
+    // Preserve the latest private frame in either order.
+    const old = t => t.startsWith('b.') || (t.startsWith('m.') && t !== 'm.private');
+    for (const type of Object.keys(this.last)) {
+      if (!old(type)) continue;
+      delete this.last[type];
+      delete this.frameAt[type];
+    }
+    this.events = this.events.filter(event => !old(event.t));
+    this.emit('match.changed');
   }
 
   _startHeartbeat(ws) {
@@ -501,6 +526,7 @@ export class StrongholdClient extends EventEmitter {
       this.last.welcome = msg;
     }
     if (msg.t === 'room.closed') this._clearRoomFrames();
+    if (msg.t === 'm.public') this._trackMatch(msg);
     if (msg.t === 'm.public' && (msg.round !== this.last['m.public']?.round || msg.phase !== this.last['m.public']?.phase)) {
       delete this.last['m.peek'];
     }

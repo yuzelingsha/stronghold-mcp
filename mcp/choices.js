@@ -101,6 +101,24 @@ export const DECISION_ACTIONS = new Set([
   'g.diyBring', 'g.offer', 'g.offerRefresh', 'g.infoReady',
 ]);
 
+// A replay can show the final band without telling us who selected it. Only a matching
+// acknowledgement from this player in this match can establish a manual submission.
+export function bandDecision(pub, own, accepted) {
+  if (!own?.playerId || !pub) return null;
+  const seat = pub.players?.find(p => p.playerId === own.playerId);
+  const id = seat?.bandId ?? pub.draft?.picks?.[own.playerId] ?? own.bandId;
+  if (!id) return null;
+  const decision = own.bandDecision?.bandId === id ? own.bandDecision : null;
+  const submitted = pub.matchId && accepted?.matchId === pub.matchId
+    && accepted.playerId === own.playerId && accepted.bandId === id;
+  return {
+    band_id: id,
+    source: decision?.timedOut ? 'timeout' : submitted ? 'submitted' : 'unknown',
+    timed_out: decision?.timedOut ?? null,
+    at_ms: decision?.at ?? null, deadline_ms: decision?.deadline ?? null,
+  };
+}
+
 // In a versioned room the match host can deliver the first state after the lobby's ok.
 // Never resubmit an accepted action just because the player view is still arriving.
 export function waitForRoomView(client, type, fields, before, timeoutMs) {
@@ -133,41 +151,64 @@ export function waitForDecision(client, type, fields, before, timeoutMs) {
   const { pub: oldPub, own: oldOwn, socket } = before;
   const events = ['m.private', 'm.public', 'socket.close', 'room.left'];
   return new Promise(resolve => {
-    const finish = updated => {
+    const finish = (evidence, extra = {}) => {
       clearTimeout(timer);
-      for (const event of events) client.off(event, check);
-      resolve(updated);
+      for (const event of events) client.off(event, onFrame);
+      resolve({ updated: evidence === 'observed', evidence, ...extra });
     };
-    const check = () => {
+    const check = (expired = false) => {
       const pub = client.last['m.public'];
       const own = client.last['m.private'];
       if (!client.connected || client.ws !== socket || !pub || pub.matchId !== oldPub?.matchId
-        || !own || own.playerId !== oldOwn?.playerId) return finish(false);
+        || !own || own.playerId !== oldOwn?.playerId || own.playerId !== client.playerId) return finish('session_changed');
       const movedOn = pub.phase !== oldPub.phase || pub.round !== oldPub.round;
+      if (type === 'g.band') {
+        const decision = bandDecision(pub, own, client.acceptedBand);
+        // The public pick can arrive before the private timing/timeout receipt.
+        if (decision && ((own !== oldOwn && own.bandId === decision.band_id) || expired)) {
+          const matches = decision.band_id === fields.bandId && decision.source !== 'timeout';
+          return finish(matches ? 'observed' : 'different_outcome', { band_decision: decision });
+        }
+        if (expired) return finish(movedOn ? 'phase_changed' : 'pending');
+        return;
+      }
+      if (type === 'g.diyBring') {
+        const slots = pub.diyCheck?.picks?.[own.playerId] ?? (own !== oldOwn ? own.diyBring : null);
+        if (Array.isArray(slots)) {
+          const matches = slots.length === fields.slots?.length && slots.every(id => fields.slots.includes(id));
+          return finish(matches ? 'observed' : 'different_outcome', { slots });
+        }
+        if (!expired) return;
+      }
+      // The next phase can clear choices and replace the whole inventory. Neither
+      // change proves which card was picked, even though the request got an ok.
+      if (movedOn) return finish('phase_changed');
       let updated;
       switch (type) {
-        case 'g.commandChoice': updated = own !== oldOwn && own.commandDraft?.id !== fields.choiceId; break;
+        case 'g.commandChoice': updated = oldOwn.commandDraft?.id === fields.choiceId && own.commandDraft?.id !== fields.choiceId; break;
         case 'g.command':
           updated = own !== oldOwn && ['command', 'commandDraft', 'funds', 'board', 'hand', 'temp', 'shop', 'effects']
             .some(key => JSON.stringify(own[key]) !== JSON.stringify(oldOwn[key]));
           break;
-        case 'g.choice': updated = fields.choiceId ? own.personalChoice?.id !== fields.choiceId
-          : pub.sp?.picks?.[own.playerId] === fields.idx; break;
+        case 'g.choice': updated = fields.choiceId != null
+          ? oldOwn.personalChoice?.id === fields.choiceId && own.personalChoice?.id !== fields.choiceId
+          : pub !== oldPub && pub.sp?.eventId === oldPub.sp?.eventId && pub.sp?.picks?.[own.playerId] === fields.idx; break;
         case 'g.reward': updated = own !== oldOwn && JSON.stringify(own.shop?.rewardOffer) !== JSON.stringify(oldOwn.shop?.rewardOffer); break;
-        case 'g.band': updated = pub.draft?.picks?.[own.playerId] === fields.bandId; break;
-        case 'g.bondGroup': updated = pub.bondChoice?.picked === fields.idx; break;
-        case 'g.infoReady': updated = pub.players?.some(p => p.playerId === client.playerId && p.ready); break;
-        case 'g.diyBring': updated = Array.isArray(pub.diyCheck?.picks?.[own.playerId]); break;
+        case 'g.bondGroup': updated = pub !== oldPub && pub.setupRevision === oldPub.setupRevision && pub.bondChoice?.picked === fields.idx; break;
+        case 'g.infoReady': updated = pub !== oldPub && pub.setupRevision === oldPub.setupRevision && pub.players?.some(p => p.playerId === client.playerId && p.ready); break;
+        case 'g.diyBring': break;
         default: {
           const seat = frame => frame.offers?.find(o => o.id === fields.offerId && o.pluginId === fields.pluginId
             && o.seq === fields.seq)?.seats?.find(s => s.playerId === own.playerId);
           updated = pub !== oldPub && JSON.stringify(seat(pub)) !== JSON.stringify(seat(oldPub));
         }
       }
-      if (updated || movedOn) finish(true);
+      if (updated) finish('observed');
+      else if (expired) finish('pending');
     };
-    const timer = setTimeout(() => finish(false), timeoutMs);
-    for (const event of events) client.on(event, check);
+    const onFrame = () => check();
+    const timer = setTimeout(() => check(true), timeoutMs);
+    for (const event of events) client.on(event, onFrame);
     check();
   });
 }
