@@ -289,7 +289,7 @@ observation 里的所有帧都是「**最后一次收到的**」。因此一个�
 | `options[].off_bonds` | 推导 | 策略依赖的盟约被本模式关闭（界面上的「本局禁用」），仍可选 |
 | `options[].taken_by` | 服务端 | 队友已选，不能再选 |
 
-用 `g.band { bandId }` 选择。开局和选策略时可参考 `recent_matches`，其中 `worst_round` 只计有相邻生命值记录的回合。
+用 `g.band { bandId }` 选择。开局和选策略时可参考 `recent_matches`，每条标明 `id`、`version`、`version_label`、`mode` 和 `difficulty`。`worst_round` 取结算掉血最多的回合，缺少结算帧时只对比相邻生命值。第三期上半和下半分别使用 `act3autochess@V3_1` 和 `act3autochess@V3_1_1`。版本投票通过后才按新版本读取记录。
 
 选卡动作的 `reply` 是服务器应答。`evidence=observed` 表示看到了对应变化，此时 `updated=true`。`different_outcome` 表示实际结果不同，`phase_changed` 表示仅看到阶段推进，`pending` 表示仍在等变化，`session_changed` 表示原会话或对局已变化。已收到成功应答时不要重复提交。策略请求失败时，`rejected` 表示服务器明确拒绝，`unconfirmed` 表示没能确认请求结果。
 

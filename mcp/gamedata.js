@@ -73,6 +73,9 @@ export function gameDataSource(client, { env = process.env, fetchImpl = fetch } 
     }
     const dataDir = String(env.STRONGHOLD_DATA_DIR || '').trim() || null;
     const version = client.welcome?.content?.vanilla ?? null;
+    if (target?.cs && version && target.cs !== version) {
+      throw new Error('该局使用的基础数据已变更，仅显示当时记录的游戏 ID');
+    }
     const simulation = client.simulationData;
     if (!dataDir && simulation?.origin === client.httpUrl && simulation.contentVersion === version && GAME_DATA_FILES.every((name) => simulation.raw?.[name])) {
       return Promise.resolve(simulation.raw);

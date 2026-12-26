@@ -161,6 +161,8 @@ export function reviewMatch(log, data = {}) {
     match: {
       id: log.id,
       version: match.version,
+      version_label: match.version_label,
+      content: match.content,
       band_decision: orNull(match.band_decision),
       mode: orNull(match.mode),
       difficulty: orNull(match.difficulty),

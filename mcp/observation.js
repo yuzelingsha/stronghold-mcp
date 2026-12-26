@@ -37,7 +37,7 @@
 import { EMOTES, EMOTE_REPLIES, LAYER_REFERENCE } from './guide-notes.js';
 import { addChoiceActions, bandDecision } from './choices.js';
 import { fundsAfterPrep, fundsNote } from './funds.js';
-import { selectedVersion } from './version.js';
+import { roomModeId, selectedVersion } from './version.js';
 
 /** The game's own `GEO.FIELD` — the seat's deployable board region (r0, r1, c0, c1). */
 export const DEFAULT_FIELD_REGION = Object.freeze([9, 12, 2, 10]);
@@ -597,7 +597,7 @@ function roomView(room, data, pub, state) {
   return {
     code: orNull(room.code),
     version: id, label, family,
-    mode_id: pub.modeId ?? room.content?.modeId ?? room.modeId,
+    mode_id: (room.inMatch ? pub.modeId : null) ?? roomModeId(room) ?? pub.modeId,
     ...(modes.length ? { modes } : {}),
     ...(room.versionVote ? { version_vote: room.versionVote } : {}),
     ...(room.aiTakeoverEnabled ? { ai_takeover: true, ai_votes: room.aiTakeoverVotes } : {}),

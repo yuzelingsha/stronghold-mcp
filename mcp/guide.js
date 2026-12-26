@@ -17,7 +17,7 @@
  */
 import { BOND_MECHANICS, CHAPTERS, EMOTES } from './guide-notes.js';
 import { allowedBands, disabledBondSets } from './observation.js';
-import { selectedVersion } from './version.js';
+import { roomModeId, selectedVersion } from './version.js';
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const obj = (value) => (isObject(value) ? value : {});
@@ -260,7 +260,7 @@ const num = (value, fallback) => (Number.isFinite(Number(value)) && value !== nu
  */
 export function tutorialContext(data, pub, room = {}) {
   const config = obj(data.config);
-  const mode = obj(obj(config.modes)[pub.modeId ?? room.content?.modeId ?? room.modeId]);
+  const mode = obj(obj(config.modes)[pub.modeId ?? roomModeId(room)]);
   const economy = { ...obj(config.economy), ...obj(mode.economy) };
   const solo = mode.type ? mode.type === 'SINGLE' : room.mode !== 'coop';
   const { off: disabled } = disabledBondSets(data, pub);
@@ -447,7 +447,7 @@ export function createGuide() {
     const pub = obj(obj(state?.last)['m.public']);
     const room = state?.last?.['room.state'];
     const { id, cs } = selectedVersion(state);
-    const context = JSON.stringify([id, cs, room?.code, pub.modeId ?? room?.modeId, pub.setupRevision, pub.bondChoice?.picked]);
+    const context = JSON.stringify([id, cs, room?.code, pub.modeId ?? roomModeId(room), pub.setupRevision, pub.bondChoice?.picked]);
     if (context !== lastContext) { read.clear(); lastContext = context; }
     const head = { version: id, phase: pub.phase ?? null, round: pub.round ?? null };
     if (list(ids).length) {

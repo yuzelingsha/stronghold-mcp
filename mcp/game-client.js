@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
-import { attachVersionReady, versionLoader } from './version.js';
+import { attachVersionReady, roomModeId, versionLoader } from './version.js';
 
 const WS_OPEN = 1;
 const DEFAULT_TIMEOUT_MS = 15_000;
@@ -421,11 +421,15 @@ export class StrongholdClient extends EventEmitter {
     this.lastMatch = { id: pub.matchId, phase: pub.phase, player: this.playerId };
     if (!last || !(last.player !== this.playerId || (last.id && pub.matchId && last.id !== pub.matchId)
       || (last.phase === 'RESULT' && pub.phase !== 'RESULT'))) return;
+    this._clearMatchFrames(true);
+  }
+
+  _clearMatchFrames(keepPrivate) {
     this.lastEmote = this.acceptedBand = null;
     this.messages = [];
     // Normal broadcasts flush private first, while resync sends public first.
     // Preserve the latest private frame in either order.
-    const old = t => t.startsWith('b.') || (t.startsWith('m.') && t !== 'm.private');
+    const old = t => t.startsWith('b.') || (t.startsWith('m.') && !(keepPrivate && t === 'm.private'));
     for (const type of Object.keys(this.last)) {
       if (!old(type)) continue;
       delete this.last[type];
@@ -518,7 +522,17 @@ export class StrongholdClient extends EventEmitter {
     if (msg.t === 'pong' && msg.rid == null) return;
     if (MESSAGE_FRAMES.has(msg.t)) this._rememberMessage(msg);
     if (msg.t === 'm.emote' && msg.playerId === this.playerId) this.lastEmote = { at: Date.now(), round: this.last['m.public']?.round ?? null };
-    if (msg.t === 'room.state' && !msg.inMatch) this.lastEmote = null; // the next match starts from silence
+    if (msg.t === 'room.state' && !msg.inMatch) {
+      this.lastEmote = null;
+      const room = this.last['room.state'];
+      // A proposal is not a change. Invalidate the finished game's frames only
+      // when the server actually publishes a different room setup.
+      if (room && (room.version !== msg.version || room.content?.cs !== msg.content?.cs
+        || room.code !== msg.code || roomModeId(room) !== roomModeId(msg) || room.difficulty !== msg.difficulty)) {
+        this.lastMatch = null;
+        this._clearMatchFrames(false);
+      }
+    }
     if (msg.t === 'welcome') {
       this.welcome = msg;
       this.playerId = msg.playerId || this.playerId;

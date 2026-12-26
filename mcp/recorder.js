@@ -2,7 +2,7 @@
  * Match log for review: a `match` line, a `round` line per fight with the lineup that went in, a `battle` line per
  * report this seat's runner produced, and a `result` line at the settlement.
  *
- * The latest match stays in memory on `client.matchLog`, for stronghold_review. STRONGHOLD_RECORD_DIR also appends every
+ * The active log and one settled log per official version stay in this player session. STRONGHOLD_RECORD_DIR also appends every
  * match to its own `.jsonl` file there; a public deployment leaves it unset.
  *
  * Every field is picked by name, so a line holds game ids and numbers. Player names and messages stay out: notes
@@ -18,6 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { bandDecision } from './choices.js';
+import { BASE_VERSION, roomModeId, selectedVersion, versionInfo } from './version.js';
 
 const RECORD_VERSION = 1;
 /** The phases a lineup goes to battle in. UNITE is left out: it fights with the lineup COMBAT recorded. */
@@ -54,20 +55,26 @@ const bondLines = (raw) => list(raw).filter(isObject).map((bond) => ({
 
 /** Works from m.public or, for a match that never reached a battle here, m.result: both name the setup. */
 function matchLine(client, frame) {
-  const room = client.last['room.state'] ?? {};
+  const lobby = client.last['room.state'];
+  const version = frame.t ? frame.version ?? BASE_VERSION : lobby?.version ?? BASE_VERSION;
+  const info = versionInfo(client.welcome, version);
+  // A result replay after a kick can arrive without a room. Don't associate its
+  // content or private receipt with whatever room the player joined afterwards.
+  const room = frame.t !== 'm.result' && (lobby?.version ?? BASE_VERSION) === version ? lobby ?? {} : {};
+  const content = room.content?.cs ?? (room.code && room.content?.vanilla !== false ? info.cs : null);
   return {
     type: 'match',
     room: orNull(room.code),
     ...(room.train ? { train: true } : {}),
     ...(room.test ? { test: true } : {}),
-    content: orNull(room.content?.cs ?? client.welcome?.content?.vanilla),
-    version: room.version ?? frame.version ?? 'act2autochess',
+    content: orNull(content),
+    version, version_label: info.label,
     vanilla: orNull(room.content?.vanilla),
-    mode: frame.modeId ?? room.content?.modeId ?? room.modeId ?? null,
+    mode: frame.modeId ?? roomModeId(room),
     difficulty: frame.difficulty ?? room.difficulty ?? null,
     stage: orNull(frame.stageId),
     boss: orNull(frame.bossId),
-    band_decision: bandDecision(frame, client.last['m.private'], client.acceptedBand),
+    band_decision: frame.t === 'm.result' ? null : bandDecision(frame, client.last['m.private'], client.acceptedBand),
     hidden_boss: orNull(frame.hiddenBossId),
     last_round: orNull(frame.lastRound),
     boss_round: orNull(frame.bossRound),
@@ -76,7 +83,7 @@ function matchLine(client, frame) {
     disabled_bonds: list(frame.disabledBonds),
     drawn_disabled_bonds: list(frame.drawnDisabledBonds),
     banned_chess: list(frame.bannedChess),
-    seat: orNull(client.last['m.private']?.seat),
+    seat: frame.t === 'm.result' ? null : orNull(client.last['m.private']?.seat),
   };
 }
 
@@ -167,7 +174,8 @@ function resultLine(client, raw) {
 
 // Keep only this seat's numeric results and game ids. Never carry a chat message,
 // player name, room code, opponent's lineup or arbitrary plugin text into another game.
-const historyKey = match => JSON.stringify([match.version, match.content, match.mode, match.difficulty]);
+const comparable = (a, b) => a.version === b.version && a.content === b.content
+  && a.mode === b.mode && a.difficulty === b.difficulty;
 const HISTORY_LIMIT = 12;
 
 // Only attribute a drop to one fight when its two LP readings are adjacent.
@@ -196,24 +204,70 @@ function rememberResult(client, result) {
       cap: r.deploy_cap, leaks: battle?.report?.leaks ?? null };
   }
   const bonds = me.bonds.filter(b => b.active).sort((a, b) => b.layers - a.layers).slice(0, 2);
-  client.recentMatches.unshift({ key: historyKey(match), stage: match.stage, band: me.band, victory: me.victory,
+  const { version, version_label, content, mode, difficulty } = match;
+  const history = client.versionHistory.get(version) ?? { entries: [] };
+  history.latest = client.matchLog;
+  history.entries.unshift({ id: client.matchLog.id, version, version_label, content, mode, difficulty,
+    stage: match.stage, band: me.band, victory: me.victory,
     rounds_passed: me.rounds_passed, leaks: me.stats.leaks ?? null, worst_round: loss,
     autoplay: rounds.some(r => r.autoplay), bonds: bonds.map(b => ({ id: b.id, layers: b.layers })) });
-  client.recentMatches.length = Math.min(client.recentMatches.length, HISTORY_LIMIT);
+  history.entries.length = Math.min(history.entries.length, HISTORY_LIMIT);
+  client.versionHistory.set(version, history);
+}
+
+function roomContext(client) {
+  const room = client.last['room.state'];
+  if (!room) return null;
+  const pub = client.last['m.public'];
+  const live = room.inMatch && pub && (pub.version ?? BASE_VERSION) === (room.version ?? BASE_VERSION);
+  return matchLine(client, live ? pub : {});
 }
 
 export function recentMatches(client, data = {}, match = null) {
-  if (!client.recentMatches?.length || client.historyPlayer !== client.playerId) return [];
-  const room = client.last['room.state'];
-  if (!match && !room) return [];
-  const target = match ?? matchLine(client, room.inMatch ? client.last['m.public'] ?? {} : {});
-  if (target.train || target.test || target.vanilla === false || !target.mode) return [];
-  const wanted = historyKey(target);
-  return client.recentMatches.filter(entry => entry.key === wanted).slice(0, 3)
-    .map(({ key, band, bonds, ...entry }) => ({
+  if (!client.versionHistory?.size || client.historyPlayer !== client.playerId) return [];
+  const target = match ?? roomContext(client);
+  if (!target?.content || target.train || target.test || target.vanilla === false || !target.mode) return [];
+  const entries = client.versionHistory.get(target.version)?.entries ?? [];
+  return entries.filter(entry => comparable(entry, target)).slice(0, 3)
+    .map(({ content, band, bonds, ...entry }) => ({
       ...entry, band, band_name: data.bands?.[band]?.name,
       bonds: bonds.map(b => ({ ...b, name: data.bonds?.[b.id]?.name })),
     }));
+}
+
+// A deliberate history request can cross versions. Never join an older season's
+// records to the active room's name tables or its rules.
+export function historyByVersion(client, requested) {
+  const versions = [];
+  if (client.historyPlayer === client.playerId) {
+    for (const [version, history] of client.versionHistory ?? []) {
+      if (requested && version !== requested) continue;
+      const { version_label } = history.entries[0];
+      const matches = history.entries.slice(0, requested ? HISTORY_LIMIT : 3)
+        .map(({ version, version_label, ...row }) => row);
+      versions.push({ version, version_label, retained: history.entries.length, matches });
+    }
+  }
+  return { versions };
+}
+
+export function reviewTarget(client, requested) {
+  const room = roomContext(client);
+  const last = client.historyPlayer === client.playerId ? client.matchLog : null;
+  const version = requested ?? room?.version ?? last?.lines[0]?.version ?? selectedVersion(client).id;
+  const latest = client.historyPlayer === client.playerId ? client.versionHistory?.get(version)?.latest : null;
+  const here = last?.lines[0]?.version === version ? last : null;
+  const live = client.last['room.state']?.inMatch;
+  const pub = client.last['m.public'];
+  const ownGame = here && pub && (pub.matchId ? here.serverId === pub.matchId : here.active);
+  let log;
+  if (requested) log = ownGame ? here : latest ?? here;
+  else if (!room) log = here;
+  else if (live) log = ownGame ? here : null;
+  else log = [here, latest].find(item => item && comparable(item.lines[0], room));
+  const match = log?.lines[0] ?? (room?.version === version ? room : null);
+  return { log, match, version, version_label: match?.version_label ?? versionInfo(client.welcome, version).label,
+    scope: log ? (ownGame && live ? 'current' : 'previous') : 'none' };
 }
 
 /** `2026-10-31T06:25:39.123Z` -> `20261031T062539Z`: the file names sort by start time. */
@@ -243,7 +297,7 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
   /** A reconnect may replay the last result. A fixed seed alone is not a match id. */
   let settled = null;
   let matchId = null;
-  client.recentMatches = [];
+  client.versionHistory = new Map();
   client.historyPlayer = client.playerId;
   /** The latest state of the prep under way: the round line it will become, and the funds left in it. */
   let prep = null;
@@ -252,7 +306,7 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
     if (client.historyPlayer !== frame.playerId) {
       current = prep = settled = matchId = null;
       client.matchLog = client.acceptedBand = null;
-      client.recentMatches = [];
+      client.versionHistory.clear();
       client.historyPlayer = frame.playerId;
     }
   });
@@ -275,7 +329,7 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
   function open(frame) {
     const id = `${stamp(now())}-${randomBytes(3).toString('hex')}`;
     current = { id, file: dir ? join(dir, `${id}.jsonl`) : null, round: 0, seen: new Set(), unwritten: [] };
-    client.matchLog = { id, lines: [], settledLp: {} };
+    client.matchLog = { id, serverId: frame.matchId, active: true, lines: [], settledLp: {} };
     if (status) Object.assign(status, { match: id, file: current.file, records: 0 });
     append(matchLine(client, frame));
   }
@@ -356,7 +410,11 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
     const identity = result.matchId ?? result.seed;
     if (identity != null && identity === settled && (result.matchId || !current)) return;
     if (current && result.matchId && matchId && result.matchId !== matchId) return;
-    if (!current) open(client.last['m.public'] ?? result);
+    if (!current) {
+      const pub = client.last['m.public'];
+      const same = pub && pub.matchId === result.matchId && (pub.version ?? BASE_VERSION) === (result.version ?? BASE_VERSION);
+      open(same ? pub : result);
+    }
     const line = resultLine(client, result);
     try {
       append(line);
@@ -367,7 +425,10 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
     }
   }));
 
-  const resetMatch = () => { current = prep = matchId = null; };
+  const resetMatch = () => {
+    if (client.matchLog) client.matchLog.active = false;
+    current = prep = matchId = null;
+  };
   client.on('match.changed', resetMatch);
   client.on('room.left', resetMatch);
 

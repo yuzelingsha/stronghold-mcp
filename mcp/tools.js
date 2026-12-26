@@ -12,7 +12,7 @@ import { z } from 'zod';
 import { gameDataSource, lookup } from './gamedata.js';
 import { createGuide } from './guide.js';
 import { reviewMatch } from './review.js';
-import { recentMatches } from './recorder.js';
+import { historyByVersion, recentMatches, reviewTarget } from './recorder.js';
 import { createObservationLog } from './observe-log.js';
 import { observation } from './observation.js';
 import { DECISION_ACTIONS, bandDecision, waitForDecision, waitForRoomView } from './choices.js';
@@ -81,9 +81,10 @@ export function registerTools(server, client, { env = process.env, gameData = ga
         const updated = await waitForRoomView(client, type, fields, before, Math.min(options.timeoutMs ?? 3000, 3000));
         if (!updated) return { ...reply, updated, note: '服务器已接受，房间状态还未同步，请再次观察。' };
         const room = client.last['room.state'];
-        const data = type === 'room.start' && client.recentMatches?.length ? await gameData().catch(() => ({})) : {};
+        const version = selectedVersion(client);
+        const data = type === 'room.start' && client.versionHistory?.has(version.id) ? await gameData().catch(() => ({})) : {};
         const recent = type === 'room.spectate' ? [] : recentMatches(client, data);
-        return { ...reply, updated, room: room.code, version: selectedVersion(client).id,
+        return { ...reply, updated, room: room.code, version: version.id, version_label: version.label,
           ...(recent.length ? { recent_matches: recent } : {}),
           ...(room.inMatch ? { phase: client.last['m.public']?.phase } : {}) };
       }
@@ -189,17 +190,26 @@ export function registerTools(server, client, { env = process.env, gameData = ga
 
   server.registerTool('stronghold_review', {
     title: 'Review this match',
-    description: 'Review this session’s latest match, rounds, lineup, LP lost, leaks and turning points. Includes personal and team results, band_decision and up to three comparable settled matches (recent_matches).',
-    inputSchema: z.object({}),
-  }, async () => runSafe(async () => {
-    const log = client.matchLog;
-    const match = log?.lines.find(line => line.type === 'match');
-    const version = match?.version ? { id: match.version, cs: match.content } : null;
+    description: 'Review the current match or the matching room version. Set version to an exact id from connect to inspect that version separately. history:true lists settlements grouped by version (3 per version or up to 12 for a named version). History stays in this player session.',
+    inputSchema: z.object({ version: z.string().trim().min(1).max(80).optional(), history: z.boolean().optional() }),
+  }, async ({ version: requested, history = false } = {}) => runSafe(async () => {
+    if (history) return historyByVersion(client, requested);
+    const { log, match, version, version_label, scope } = reviewTarget(client, requested);
+    if (!log) {
+      const opening = !requested && client.last['room.state']?.inMatch;
+      return { available: false, scope, version, version_label,
+        reason: opening ? '本局首场作战尚无记录' : '当前会话没有该版本或模式的复盘',
+        recent_matches: match ? recentMatches(client, {}, match) : [] };
+    }
     let data = {}, dataError;
-    try { data = await gameData(version); }
+    try {
+      if (!match.content || match.vanilla === false) throw new Error('未确认原版内容，仅显示该局记录的游戏 ID');
+      data = await gameData({ id: match.version, cs: match.content });
+    }
     catch (error) { dataError = error instanceof Error ? error.message : String(error); }
     const review = reviewMatch(log, data);
-    return { ...review, recent_matches: recentMatches(client, data, match), ...(dataError ? { data_error: dataError } : {}) };
+    return { ...review, scope, version, version_label, recent_matches: recentMatches(client, data, match),
+      ...(dataError ? { data_error: dataError } : {}) };
   }));
 
   server.registerTool('stronghold_state', {

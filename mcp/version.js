@@ -8,16 +8,26 @@ const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const hex = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 const record = x => x && typeof x === 'object' && !Array.isArray(x);
 
+export function versionInfo(welcome, id) {
+  const offered = welcome?.versions?.find(v => v.id === id);
+  return { id, cs: offered?.cs ?? (id === BASE_VERSION ? welcome?.content?.vanilla : null),
+    label: offered?.label ?? (id === BASE_VERSION ? '第二期下半' : id), family: offered?.family };
+}
+
 export function selectedVersion({ last, welcome }) {
   const room = last?.['room.state'];
-  const versions = welcome?.versions ?? [];
-  // An omitted room.version always means the original data, even if the lobby preselects 规程.
-  const id = room ? room.version ?? BASE_VERSION
-    : last?.['m.public']?.version ?? versions.find(v => v.default)?.id ?? BASE_VERSION;
-  const offered = versions.find(v => v.id === id);
-  const cs = room?.content?.vanilla === false ? offered?.cs
-    : room?.content?.cs ?? offered?.cs ?? (id === BASE_VERSION ? welcome?.content?.vanilla : null);
-  return { id, cs, label: offered?.label, family: offered?.family };
+  const frame = room ?? last?.['m.public'] ?? last?.['m.result'];
+  // Only the empty lobby uses the welcome default. Legacy game frames omit 第二期下半.
+  const id = frame ? frame.version ?? BASE_VERSION : welcome?.versions?.find(v => v.default)?.id ?? BASE_VERSION;
+  const info = versionInfo(welcome, id);
+  if (room?.content?.vanilla !== false && room?.content?.cs) info.cs = room.content.cs;
+  return info;
+}
+
+export function roomModeId(room) {
+  if (room?.content?.modeId || room?.modeId) return room.content?.modeId ?? room.modeId;
+  if (!room?.difficulty || !['solo', 'coop'].includes(room.mode)) return null;
+  return 'mode_' + (room.mode === 'solo' ? 'single_' : 'multi_') + room.difficulty.toLowerCase();
 }
 
 export async function getBytes(origin, path, cookie, fetchImpl = fetch) {

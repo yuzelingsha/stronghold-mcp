@@ -202,7 +202,7 @@ Environment=SP_PLUGIN_SCRIPTS=trusted
 | 工具 | 作用 |
 |---|---|
 | `stronghold_observe` | **决策用的局面快照**（见下文 observation），agent 每回合读这个；带 `since` 只返回变化 |
-| `stronghold_review` | 逐回合复盘、策略回执、个人和团队结算，以及同一会话最近 3 局可比战绩 |
+| `stronghold_review` | 逐回合复盘和个人、团队结算。`history:true` 按版本查看战绩，`version` 可指定某个上下半 |
 | `stronghold_lookup` | 按 id 查一条游戏数据：干员、装备、敌人、召唤物、策略，或盟约（含阈值与成员） |
 | `stronghold_guide` | 游戏教程（数字取自本服务器配置）与本局盟约、策略的参考页（见下文） |
 | `stronghold_action` / `stronghold_protocol` | 发任意协议动作 / 列出全部动作与字段 |
@@ -353,7 +353,14 @@ game.guide(topic="bonds")                     # 本局全部盟约的目录
 
 先用 `stronghold_connect` 看服务器提供的 `versions`。创建房间可以省略版本使用大厅默认值，也可以传指定的 `version` 和 `modeId`。加入或切换房间后，MCP 按官方版本清单核对数据和规则边界，再回报资源就绪。玩法插件房仍需单独处理。
 
-开局看 `recent_matches`，从本会话同一玩家最近 12 局有效结算中选出至多 3 局版本、内容、模式和难度都相同的记录。只带回己方数据，托管会标出 `autoplay`。更换玩家或新建 MCP 会话后清空。
+每个版本单独保留最近 12 局有效结算和最后一场有效结算的完整复盘。开局的 `recent_matches` 只带入同一版本、内容、模式和难度下最近 3 局的个人战绩，含版本名、版本 ID 和托管标记。更换玩家或新建 MCP 会话后清空。
+
+| `stronghold_review` 参数 | 返回内容 |
+|---|---|
+| `{}` | 本局复盘。首战前只提示当前版本和可比战绩。房间待机时只匹配当前配置 |
+| `{"history":true}` | 按版本分组的个人战绩，每版最多 3 局，并给出保留局数 |
+| `{"version":"act3autochess@V3_1"}` | 单独查看第三期上半的复盘 |
+| `{"version":"act3autochess@V3_1_1","history":true}` | 单独查看第三期下半的个人战绩，最多 12 局 |
 
 选卡回执的 `reply` 表示服务器应答，`evidence` 说明玩家实际看到了什么。已接受但只看到切换阶段时，先重新观察。策略结果见 `me.band_decision`。
 
