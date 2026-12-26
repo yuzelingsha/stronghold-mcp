@@ -12,11 +12,11 @@ import { z } from 'zod';
 import { gameDataSource, lookup } from './gamedata.js';
 import { createGuide } from './guide.js';
 import { reviewMatch } from './review.js';
-import { historyByVersion, recentMatches, reviewTarget } from './recorder.js';
+import { experienceFor, historyByVersion, prepReminders, reviewTarget, settlementReview } from './recorder.js';
 import { createObservationLog } from './observe-log.js';
 import { observation } from './observation.js';
 import { DECISION_ACTIONS, bandDecision, waitForDecision, waitForRoomView } from './choices.js';
-import { selectedVersion } from './version.js';
+import { selectedVersion, versionInfo } from './version.js';
 import { PREP_ACTIONS, actionHint, createPrepBatch, currentTurn, inventoryChanges, matchClock, readyNote, waitForChange } from './prep-batch.js';
 import { ACTIONS, ACTION_TYPES, actionCatalog, toolNameFor } from './protocol.js';
 
@@ -53,7 +53,7 @@ async function runSafe(fn) {
  * @param {import('./game-client.js').StrongholdClient} client
  * @param {{ env?: Record<string,string|undefined>, gameData?: () => Promise<Record<string, object>> }} [options]
  */
-export function registerTools(server, client, { env = process.env, gameData = gameDataSource(client, { env }) } = {}) {
+export function registerTools(server, client, { env = process.env, gameData = client.gameData ?? gameDataSource(client, { env }) } = {}) {
   server.registerTool('stronghold_connect', {
     title: 'Connect to Stronghold',
     description: 'Open or resume a real Stronghold player WebSocket session. The adapter handles the private-site login cookie and the game reconnect token.',
@@ -82,14 +82,13 @@ export function registerTools(server, client, { env = process.env, gameData = ga
         if (!updated) return { ...reply, updated, note: '服务器已接受，房间状态还未同步，请再次观察。' };
         const room = client.last['room.state'];
         const version = selectedVersion(client);
-        let recent = type === 'room.spectate' ? [] : recentMatches(client);
-        if (type === 'room.start' && recent.length) {
+        let memory = type === 'room.spectate' ? {} : experienceFor(client);
+        if (type === 'room.start' && memory.recent_matches) {
           const data = await gameData().catch(() => ({}));
-          recent = recentMatches(client, data);
+          memory = experienceFor(client, data);
         }
         return { ...reply, updated, room: room.code, version: version.id, version_label: version.label,
-          experience: client.experience?.status,
-          ...(recent.length ? { recent_matches: recent } : {}),
+          ...memory,
           ...(room.inMatch ? { phase: client.last['m.public']?.phase } : {}) };
       }
       if (type === 'g.ready' && fields.ready) {
@@ -144,10 +143,16 @@ export function registerTools(server, client, { env = process.env, gameData = ga
     const state = client.snapshot(false);
     const obs = observation(state, data, { env, detail, includeField, includeReport, attackRange: client.attackRangeGrid, acceptedBand: client.acceptedBand });
     if (obs.room.code && (!obs.room.in_match || ['INFO_CHECK', 'BAND_DRAFT'].includes(obs.phase))) {
-      const recent = recentMatches(client, data);
-      if (recent.length) obs.recent_matches = recent;
-      if (client.experience) obs.experience = { ...client.experience.status };
+      Object.assign(obs, experienceFor(client, data));
     }
+    if (obs.phase === 'RESULT') {
+      const debrief = settlementReview(client, state.last['m.result']);
+      if (debrief) obs.debrief = debrief;
+    } else if (obs.phase === 'PREP') {
+      const reminders = prepReminders(client, data, obs);
+      if (reminders.length) obs.lesson_reminders = reminders;
+    }
+    if (obs.experience) obs.experience = { ...obs.experience };
     // Without the data files the frames still render; only the joined names and stats are blank.
     if (dataError) obs.data_error = dataError;
     const signature = JSON.stringify([detail, includeField !== false, includeReport !== false, obs.room.code, obs.room.version,
@@ -195,16 +200,22 @@ export function registerTools(server, client, { env = process.env, gameData = ga
 
   server.registerTool('stronghold_review', {
     title: 'Review this match',
-    description: 'Review the current match. The detailed log belongs to this player session. history:true reads saved summaries grouped by version (3 per version or 12 for an exact version id from connect). experience.scope is local, shared, or session. At opening, recent_matches only includes matching content, mode and difficulty.',
+    description: 'Read the detailed review, automatic debrief and learned lessons. Debriefs are saved at settlement without a tool call. history:true groups lessons and results by version. Pass an exact version id to read up to 12 individual debriefs. Openings use only matching content, mode and difficulty.',
     inputSchema: z.object({ version: z.string().trim().min(1).max(80).optional(), history: z.boolean().optional() }),
   }, async ({ version: requested, history = false } = {}) => runSafe(async () => {
-    if (history) return historyByVersion(client, requested);
+    if (history) {
+      // Explicit history can be read offline. Resolve names online only for
+      // a named version with the same content identity as the saved match.
+      const info = requested && client.connected ? versionInfo(client.welcome, requested) : null;
+      if (info?.cs) info.data = await gameData(info).catch(() => ({}));
+      return historyByVersion(client, requested, info);
+    }
     const { log, match, version, version_label, scope } = reviewTarget(client, requested);
     if (!log) {
       const opening = !requested && client.last['room.state']?.inMatch;
       return { available: false, scope, version, version_label,
         reason: opening ? '本局首场作战尚无记录' : '当前会话没有该版本或模式的逐回合复盘',
-        recent_matches: match ? recentMatches(client, {}, match) : [], experience: client.experience?.status };
+        recent_matches: [], experience: client.experience?.status, ...(match ? experienceFor(client, {}, match) : {}) };
     }
     let data = {}, dataError;
     try {
@@ -213,8 +224,8 @@ export function registerTools(server, client, { env = process.env, gameData = ga
     }
     catch (error) { dataError = error instanceof Error ? error.message : String(error); }
     const review = reviewMatch(log, data);
-    return { ...review, scope, version, version_label, recent_matches: recentMatches(client, data, match),
-      experience: client.experience?.status,
+    return { ...review, scope, version, version_label, recent_matches: [], ...experienceFor(client, data, match),
+      ...(log.debrief ? { debrief: log.debrief } : {}),
       ...(dataError ? { data_error: dataError } : {}) };
   }));
 
@@ -228,7 +239,11 @@ export function registerTools(server, client, { env = process.env, gameData = ga
     title: 'Wait for Stronghold event',
     description: 'Wait for the next live server event. Use this after an action to observe room/match/battle updates. The queue holds the newest frame of each kind of state, and every event in order.',
     inputSchema: z.object({ types: z.array(z.string()).optional(), timeoutMs: z.number().int().min(100).max(120000).optional() }),
-  }, async ({ types, timeoutMs }) => runSafe(() => client.waitForEvent(types || null, timeoutMs || 15_000)));
+  }, async ({ types, timeoutMs }) => runSafe(async () => {
+    const event = await client.waitForEvent(types || null, timeoutMs || 15_000);
+    const debrief = settlementReview(client, event);
+    return debrief ? { ...event, debrief, experience: client.experience.status } : event;
+  }));
 
   server.registerTool('stronghold_protocol', {
     title: 'Read Stronghold actions',

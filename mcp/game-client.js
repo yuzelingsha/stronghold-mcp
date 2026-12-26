@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
+import { gameDataSource } from './gamedata.js';
 import { attachVersionReady, roomModeId, versionLoader } from './version.js';
 
 const WS_OPEN = 1;
@@ -119,6 +120,7 @@ export class StrongholdClient extends EventEmitter {
     /** Set by mcp/recorder.js when this seat keeps a local match log. */
     this.recorder = null;
     this.loadVersion = versionLoader(this, options);
+    this.gameData = gameDataSource(this, options);
     attachVersionReady(this);
   }
 

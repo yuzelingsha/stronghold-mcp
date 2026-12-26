@@ -282,12 +282,13 @@ export const CHAPTERS = Object.freeze([
   {
     id: 'method.review',
     title: '怎么复盘',
-    summary: '回合内的归因、结算后用 stronghold_review 写结论',
-    source: 'mcp/review.js',
+    summary: '自动复盘、下一局的行动建议和后续验证',
+    source: 'mcp/reflection.js',
     lines: () => [
       '回合内归因：掉血时从总输出、范围覆盖、对空、阻挡四方面找原因，对照 battle.report 和 hp_now 找证据。',
-      '结算后调用 stronghold_review：turning_points 是掉血最多的回合，findings 是和参考曲线的差距，seats 是全队的结算。',
-      '结论写成三条以内，每条包含回合、当时的决定、下一局换成的做法。下一局开始时读上一局的结论，结束时判断它是否奏效。',
+      '结算时 MCP 自动核对本局与往局，debrief.lessons 给出回合证据和下一局可试的做法。需要查原始局面时读 stronghold_review 的 turning_points、rounds 和 seats。',
+      '开局看 lessons，休整时看 lesson_reminders。重复出现的情况标记 repeated，已观察到改善的标记 improved。cleared 表示有证据表明这次没有重现，recheck 表示原来的成功经验需要重看。这两类会退出后续提醒。',
+      '留意经验里的具体敌人、干员、盟约和资金规则。托管回合不参与判断。单局零漏怪只说明当时守住了，换了地图或敌人还要重新检查。',
       '评价一局看证据：结算的 victory、rounds_passed、bossDamage 和 stronghold_review 的数字。',
     ],
   },

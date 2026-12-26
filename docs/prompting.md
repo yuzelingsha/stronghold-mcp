@@ -73,7 +73,7 @@ observe 传 `resync:true` 取一次完整局面（服务器遇到未知的 `sinc
 ```text
 你作为一名玩家，用 stronghold 工具完成一局卫戍协议：盟约Ⅱ。
 规则和参考按 stronghold_guide 的目录按需读取；每次决策前用 stronghold_observe 读局面。
-每回合的决定由你在当回合读完局面后作出，逐回合调用工具操作。结算后调用 stronghold_review 复盘。
+开局看 lessons，休整时核对 lesson_reminders。每回合读完局面后再决定，逐回合调用工具操作。结算时读 debrief，说明有证据的改进。
 本局：
 - 房间：<房间号>
 - 玩家名：<名字>
@@ -106,7 +106,7 @@ agent 打的时候在自己的页面上讲解：服务器说明和 `stronghold_o
 | `battle` | 本座位的运行器跑完一场战斗时 | `round`、`kind`、`reason`、`time`、`killed`、`total`、`report`（同 observe 的 `battle.report`） |
 | `result` | 结算时 | `seed`、`victory`、`rounds_passed`、`reason`，`players[]` 用 `me` 标出自己 |
 
-- `round` 的 `lp` 是这一回合开打前的值。本回合的掉血等于它减去下一条 `round` 的 `lp`，最后一回合减去 `result` 里自己的 `lp`。
+- `round` 的 `lp` 是这一回合开打前的值。MCP 优先对比联防后结算的剩余生命，缺帧时只比较相邻回合或本人最后一轮的结算。可操作的休整快照放在 `prep`，仅观察到休整阵容时标记 `prep_only`。
 - 掉血以 `lp` 的差为准。`report.leaks` 是漏怪数，和掉血不一定相等，例如联防接住的漏怪不掉血。
 - `battle` 和 `round` 按 `round` 字段对应：秒算时战报可能先写入。联防回合有两条 `battle`，`kind` 为 `unite` 的是联防。
 - 淘汰座位的 `result.players[].lineup` 是空的，它的最终阵容看最后一条 `alive` 为 true 的 `round`。
@@ -116,7 +116,14 @@ agent 打的时候在自己的页面上讲解：服务器说明和 `stronghold_o
 - 字段按名字逐个写入，文件里只有游戏内 id 和数值，其他玩家的昵称和文字进不了文件。干员名称来自游戏数据，也算在内。
 - 写入失败时对局继续，错误在 `stronghold_state` 的 `recorder.error`；`recorder.file` 是最近一局的路径。
 
-## 赛后复盘模板
+## 结算时自动复盘
+
+收到本人有效结算时，MCP 在本地分析实际休整、作战和结算记录，立即写入对应版本的经验。当前对话即使没有调用 `stronghold_review`，新会话开局也能读到。经验和战绩共用每版最近 12 局的窗口，旧记录缺少复盘证据时只保留战绩。
+
+- 先查当轮指令是否允许留钱、是否有未选的免费奖励、手牌和上场人数、同件装备是否跨轮闲置、可生效的盟约是否差一人。可结转或规则不明的余钱不计入。
+- 普通作战按本人的实际战报和服务器漏怪计数核对。联防后的掉血按结算读取，首领的团队损失单独看。托管回合不归入个人打法。正常清场时可记录实际打出伤害的干员作为后续候选。
+- 同版本、内容、模式和难度的经验按主题和具体对象合并。首次发现标为 `new`，重现为 `repeated`，同一回合有改善为 `improved`。再次遇到可比条件且问题消失时标为 `cleared`，不再提醒。缺少可比回合会保留原经验。成功做法标为 `keep`，遇到反例标为 `recheck` 并撤下。
+- 结算的 `debrief.lessons` 回答本局看到了什么、下次怎么做。`debrief.updates` 单列前后对照。开局的 `lessons` 给出仍然有效的建议。准备阶段出现对应情况时查看 `lesson_reminders` 和实时选项 `now`。这些字段只提供决策依据。
 
 `stronghold_review` 给出最近一局的逐回合复盘和个人、团队结算。开局和复盘时，`recent_matches` 自动列出当前档案里同版本、内容、模式和难度的至多 3 局有效结算，按新到旧排列。刚结算的本局也在其中。留意 `worst_round` 的掉血、部署和主要漏怪 `enemies`，以及 `autoplay` 是否开启过托管。中途退出、测试、训练、接管和玩法插件房不计入。无需配置 `STRONGHOLD_RECORD_DIR`。
 
@@ -124,7 +131,7 @@ agent 打的时候在自己的页面上讲解：服务器说明和 `stronghold_o
 
 本地 stdio 默认跨会话保存摘要。HTTP 服务需要管理员指定 `STRONGHOLD_EXPERIENCE_PROFILE`，持同一登录的使用者共用一个档案。通过 `stronghold_review({"history":true})` 的 `experience` 可查看范围和存取错误。写入失败时对局继续，当前会话仍保留摘要。MCP 不读取聊天、旧版日志或网页“我的经验”。要保存文字心得，可以另用本地笔记。
 
-在任务提示词的固定部分加上：
+如需额外维护私人文字心得，可以使用以下模板。
 
 ```text
 开局前读 <笔记文件>。笔记是往局留下的线索，规则以 stronghold_guide 为准。

@@ -7,7 +7,6 @@
  */
 
 import { fundsAfterPrep } from './funds.js';
-import { roundLoss } from './recorder.js';
 
 /**
  * The built-in AI, measured with the real engine: mean of the alive seats at the start of each fight, co-op ABYSS with 3
@@ -32,7 +31,7 @@ const AI_CURVE = Object.freeze({
 
 /** What makes a round worth a finding: layers lying idle, funds lost at prep end, LP lost in one fight. */
 const IDLE_LAYERS = 20;
-const WASTED_FUNDS = 3;
+export const WASTED_FUNDS = 3;
 const HEAVY_LOSS = 5;
 const FULL_BOARD_FROM = 4;
 const TOP_UNITS = 3;
@@ -52,6 +51,13 @@ function roundSpans(rounds) {
   return spans.map(({ from, to }) => (from === to ? `第 ${from} 回合` : `第 ${from}～${to} 回合`)).join('、');
 }
 
+export function wearableItems(pieces, data) {
+  return pieces.filter(piece => {
+    const item = piece.kind === 'item' ? data.items?.[piece.id] : null;
+    return item?.itemType === 'EQUIP' && !item.kind?.startsWith('consume_on_equip');
+  });
+}
+
 function roundView(line, battle, data, match) {
   const rule = fundsAfterPrep(data, line.band, line.command_effect, match.vanilla);
   const chessName = (id) => data.chess?.[id]?.name ?? id;
@@ -60,9 +66,14 @@ function roundView(line, battle, data, match) {
   const bonds = list(line.bonds);
   const report = battle?.report ?? {};
   const leaked = {};
-  for (const [enemy, count] of Object.entries(report.leaked_by_enemy ?? {})) leaked[data.enemies?.[enemy]?.name ?? enemy] = count;
+  for (const [enemy, count] of Object.entries(report.leaked_by_enemy ?? {})) {
+    const name = data.enemies?.[enemy]?.name ?? enemy;
+    leaked[name] = (leaked[name] ?? 0) + count;
+  }
   return {
     round: line.round,
+    phase: line.phase,
+    autoplay: !!line.autoplay,
     lp: orNull(line.lp),
     lp_lost: null,
     level: orNull(line.level),
@@ -73,11 +84,11 @@ function roundView(line, battle, data, match) {
     deploy_cap: orNull(line.deploy_cap),
     elites: board.filter((piece) => piece.golden || data.chess?.[piece.id]?.isGolden).length,
     items_on_board: board.reduce((sum, piece) => sum + list(piece.items).length, 0),
-    items_in_hand: [...list(line.hand), ...list(line.temp)].filter((piece) => piece.kind === 'item').length,
+    items_in_hand: line.prep && data.items ? wearableItems([...line.prep.hand, ...line.prep.temp], data).length : null,
     lineup: board.map((piece) => chessName(piece.id)),
     active_bonds: bonds.filter((b) => b.active).sort((a, b) => (b.layers ?? 0) - (a.layers ?? 0))
       .map((b) => ({ bond: bondName(b.id), count: b.count, tier: b.tier, layers: b.layers })),
-    idle_bonds: bonds.filter((b) => !b.active && b.layers > 0)
+    idle_bonds: bonds.filter((b) => !b.active && !b.off && b.layers > 0)
       .map((b) => ({ bond: bondName(b.id), count: b.count, needs: orNull(list(data.bonds?.[b.id]?.thresholds)[0]), layers: b.layers })),
     killed: orNull(battle?.killed),
     total: orNull(battle?.total),
@@ -86,6 +97,38 @@ function roundView(line, battle, data, match) {
     top_damage: list(report.units).slice(0, TOP_UNITS).map((unit) => ({ name: orNull(unit.name), dmg: orNull(unit.dmg) })),
     casualties: list(report.casualties).length,
   };
+}
+
+// Prefer the post-联防 balance. Gaps in the record are not one round's loss.
+export function roundLoss(log, round, next, me) {
+  if (!Number.isInteger(round.round) || round.lp == null) return null;
+  const after = log.settledLp?.[round.round] ?? (next ? (next.round === round.round + 1 ? next.lp : null)
+    : (round.round === (me?.eliminated_round ?? me?.rounds_passed) ? me?.lp : null));
+  return after == null ? null : Math.max(0, round.lp - Math.max(0, after));
+}
+
+/** Pair each lineup with its own report once for the automatic and on-demand reviews. */
+export function reviewedRounds(log, data, me) {
+  const battles = new Map();
+  for (const line of log.lines) {
+    if (line.type === 'battle' && line.kind !== 'unite' && !battles.has(line.round)) battles.set(line.round, line);
+  }
+  const lines = log.lines.filter(line => line.type === 'round');
+  return lines.map((line, i) => {
+    const battle = battles.get(line.round);
+    const view = roundView(line, battle, data, log.lines[0]);
+    view.lp_lost = roundLoss(log, line, lines[i + 1], me);
+    if (log.assisted?.[line.round]) view.unite = true;
+    // The server's personal leak counter includes the normal wave before
+    // teammates intervene. Reject incomplete or contradicted local reports.
+    const next = lines[i + 1];
+    const before = line.prep?.leaks_before;
+    const after = next?.round === line.round + 1 && next.prep ? next.prep.leaks_before :
+      (line.round === (me?.eliminated_round ?? me?.rounds_passed) ? me?.stats.leaks : null);
+    const personal = line.phase === 'COMBAT' && battle?.kind === 'normal' && battle.report && !battle.report.incomplete
+      && ['cleared', 'timeout'].includes(battle.reason) && before != null && after != null && after - before === view.leaks;
+    return { line, battle, view, personal: !!personal };
+  });
 }
 
 function seatView(player, data) {
@@ -120,11 +163,11 @@ function findingsOf(rounds, comparable) {
   span((r) => ref(r) && r.elites + 1 < ref(r).elites, '精锐数比参考曲线少 1 个以上');
   span((r) => r.idle_bonds.some((b) => b.layers >= IDLE_LAYERS), `有未激活的盟约堆着 ${IDLE_LAYERS} 层以上`);
   span((r) => (r.funds_left ?? 0) >= WASTED_FUNDS, `休整期结束时剩下 ${WASTED_FUNDS} 资金以上`);
-  span((r) => r.items_in_hand >= 1, '整备区留着没穿的装备');
+  span((r) => r.items_in_hand >= 1, '休整结束前还有装备留在手中');
   const wasted = rounds.reduce((sum, r) => sum + (r.funds_left ?? 0), 0);
   if (wasted > 0) findings.push(`全局在休整期结束时丢掉 ${wasted} 资金`);
   for (const r of rounds) {
-    if ((r.lp_lost ?? 0) < HEAVY_LOSS) continue;
+    if (r.phase !== 'COMBAT' || (r.lp_lost ?? 0) < HEAVY_LOSS) continue;
     const who = Object.entries(r.leaked).map(([name, n]) => `${name}×${n}`).join('、');
     findings.push(`第 ${r.round} 回合掉了 ${r.lp_lost} 点生命值${who ? `，漏掉 ${who}` : ''}`);
   }
@@ -142,19 +185,14 @@ export function reviewMatch(log, data = {}) {
   const result = lines.find((line) => line.type === 'result') ?? null;
   const me = list(result?.players).find((player) => player.me) ?? null;
 
-  // A 联防 round has a second battle line; the seat's own fight is the one the lineup went into.
-  const battles = new Map();
-  for (const line of lines) if (line.type === 'battle' && line.kind !== 'unite' && !battles.has(line.round)) battles.set(line.round, line);
-  const rounds = lines.filter((line) => line.type === 'round').map((line) => roundView(line, battles.get(line.round), data, match));
+  const rounds = reviewedRounds(log, data, me).map(({ view }) => view);
   const comparable = !!data.config && !data.config.version && match.vanilla !== false && match.difficulty === 'ABYSS';
-  rounds.forEach((round, i) => {
-    round.lp_lost = roundLoss(log, round, rounds[i + 1], me);
-  });
 
   const seats = list(result?.players).map((player) => seatView(player, data)).sort((a, b) => Number(b.me) - Number(a.me));
   const teamBoss = seats.reduce((sum, seat) => sum + seat.boss_damage, 0);
   const myBoss = seats.find((seat) => seat.me)?.boss_damage ?? null;
-  const worst = rounds.filter((r) => r.lp_lost > 0).sort((a, b) => b.lp_lost - a.lp_lost).slice(0, TURNING_POINTS);
+  const worst = rounds.filter((r) => r.phase === 'COMBAT' && r.lp_lost > 0)
+    .sort((a, b) => b.lp_lost - a.lp_lost).slice(0, TURNING_POINTS);
 
   return {
     available: true,

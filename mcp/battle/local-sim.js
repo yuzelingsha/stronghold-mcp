@@ -302,7 +302,9 @@ export function attachLocalBattleClient(client, getSim, options = {}) {
     let entry = null;
     try {
       const battle = loaded.spec.createBattleFromSpec(msg.spec, null, { recordEvents: false, quiet: true });
-      const reportCollector = attachCombatReport(battle, { playerId: client.playerId || msg.playerId });
+      const playerId = client.playerId || msg.playerId;
+      const units = msg.spec.players?.find(p => p.playerId === playerId)?.units;
+      const reportCollector = attachCombatReport(battle, { playerId, units });
       entry = {
         id: msg.battleId, fieldId: msg.fieldId, spec: msg.spec, battle, loaded,
         meter: loaded.spec.attachLpMeter(battle), reportCollector, authoritative: true, sent: false, timer: null,

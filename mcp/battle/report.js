@@ -23,7 +23,7 @@ export const DAMAGE_TYPES = Object.freeze(['phys', 'arts', 'true', 'elemental'])
  * initial ticks (or catch-up) are recorded.
  *
  * @param {object} battle The simulation instance
- * @param {{ playerId?: string }} [options]
+ * @param {{ playerId?: string, units?: object[] }} [options]
  * @returns {{ finish: (rawResult: object) => object, detach: () => void }}
  */
 export function attachCombatReport(battle, options = {}) {
@@ -98,7 +98,9 @@ export function attachCombatReport(battle, options = {}) {
     }
 
     // 2. Leaks
-    const leakedList = Array.isArray(pp.leaked) ? pp.leaked : [];
+    // Use the same personal leak count as the game's settlement. An uncounted
+    // summon reaching the exit should not trigger a lesson about this wave.
+    const leakedList = Array.isArray(pp.leaked) ? pp.leaked.filter(l => l && l.counted !== false) : [];
     const leaks = leakedList.length;
     const leakedEnemies = [...new Set(leakedList.map((l) => l?.enemyKey).filter(Boolean))].slice(0, 8);
     const leakedByEnemy = {};
@@ -114,8 +116,10 @@ export function attachCombatReport(battle, options = {}) {
       .filter((u) => u && (u.kind === 'op' || u.uid != null))
       .map((u) => {
         const end = endMap.get(u.uid);
+        const input = options.units?.find(p => p.uid === u.uid);
         return {
           uid: u.uid ?? null,
+          ...(input?.standIn || input?.diy ? { substitute: true } : {}),
           name: u.name || u.defId || 'unknown',
           dmg: Math.round(u.dmg || 0),
           taken: Math.round(u.taken || 0),
@@ -129,6 +133,7 @@ export function attachCombatReport(battle, options = {}) {
 
     return {
       round: rawResult?.round ?? null,
+      ...(!Array.isArray(pp.leaked) || rawResult?.errors > 0 ? { incomplete: true } : {}),
       result: rawResult?.reason || 'cleared',
       perfect: pp.perfect !== undefined ? !!pp.perfect : (leaks === 0),
       killed: Math.max(0, pp.killed ?? rawResult?.killed ?? 0),

@@ -4,6 +4,7 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { z } from 'zod';
+import { reflectionSchema } from './reflection.js';
 
 export const HISTORY_LIMIT = 12;
 const versionId = /^act\d+autochess(?:@V\d+(?:_\d+)*)?$/;
@@ -22,6 +23,7 @@ const summary = z.object({
   mode: gameId, difficulty: gameId.nullable(), stage: gameId.nullable(), band: gameId,
   victory: z.boolean().nullable(), rounds_passed: count, leaks: count, autoplay: z.boolean(),
   bonds: z.array(z.object({ id: gameId, layers: count })).max(2),
+  reflection: reflectionSchema.optional(),
   worst_round: z.object({
     round: z.number().int(), lp_lost: z.number(), level: count, deployed: count, cap: count, leaks: count,
     enemies: z.array(z.object({ id: gameId, count: z.number() })).max(2),
