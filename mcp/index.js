@@ -20,6 +20,8 @@
  *   STRONGHOLD_SIM_ROOT                                         where the game's sim lives (see mcp/battle/)
  *   STRONGHOLD_MCP_TOOLS=compact                                generic tools only (see mcp/tools.js)
  *   STRONGHOLD_RECORD_DIR                                       keep a local .jsonl per match (see mcp/recorder.js)
+ *   STRONGHOLD_EXPERIENCE_DIR                                   settlement summaries in local state by default, off disables
+ *   STRONGHOLD_EXPERIENCE_PROFILE                               separate local profiles or opt HTTP into shared history
  */
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { createServer as createHttpServer } from 'node:http';

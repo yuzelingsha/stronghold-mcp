@@ -18,6 +18,7 @@ import { randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { bandDecision } from './choices.js';
+import { HISTORY_LIMIT, openExperience } from './experience.js';
 import { BASE_VERSION, roomModeId, selectedVersion, versionInfo } from './version.js';
 
 const RECORD_VERSION = 1;
@@ -176,7 +177,6 @@ function resultLine(client, raw) {
 // player name, room code, opponent's lineup or arbitrary plugin text into another game.
 const comparable = (a, b) => a.version === b.version && a.content === b.content
   && a.mode === b.mode && a.difficulty === b.difficulty;
-const HISTORY_LIMIT = 12;
 
 // Only attribute a drop to one fight when its two LP readings are adjacent.
 export function roundLoss(log, round, next, me) {
@@ -186,7 +186,7 @@ export function roundLoss(log, round, next, me) {
   return after == null ? null : Math.max(0, round.lp - after);
 }
 
-function rememberResult(client, result) {
+function rememberResult(client, result, settledAt) {
   const { lines } = client.matchLog;
   const match = lines[0];
   const me = result.players.find(p => p.me);
@@ -200,19 +200,36 @@ function rememberResult(client, result) {
     const lost = roundLoss(client.matchLog, r, rounds[i + 1], me);
     if (lost == null || lost <= (loss?.lp_lost ?? 0)) continue;
     const battle = lines.find(b => b.type === 'battle' && b.round === r.round && b.kind !== 'unite');
+    const enemies = Object.entries(battle?.report?.leaked_by_enemy ?? {})
+      .filter(([, count]) => Number.isFinite(count) && count > 0)
+      .sort((a, b) => b[1] - a[1]).slice(0, 2).map(([id, count]) => ({ id, count }));
     loss = { round: r.round, lp_lost: lost, level: r.level, deployed: r.deploy_count,
-      cap: r.deploy_cap, leaks: battle?.report?.leaks ?? null };
+      cap: r.deploy_cap, leaks: battle?.report?.leaks ?? null, enemies };
   }
   const bonds = me.bonds.filter(b => b.active).sort((a, b) => b.layers - a.layers).slice(0, 2);
   const { version, version_label, content, mode, difficulty } = match;
   const history = client.versionHistory.get(version) ?? { entries: [] };
   history.latest = client.matchLog;
-  history.entries.unshift({ id: client.matchLog.id, version, version_label, content, mode, difficulty,
+  const entry = { id: client.matchLog.id, settled_at: settledAt, version, version_label, content, mode, difficulty,
     stage: match.stage, band: me.band, victory: me.victory,
     rounds_passed: me.rounds_passed, leaks: me.stats.leaks ?? null, worst_round: loss,
-    autoplay: rounds.some(r => r.autoplay), bonds: bonds.map(b => ({ id: b.id, layers: b.layers })) });
+    autoplay: rounds.some(r => r.autoplay), bonds: bonds.map(b => ({ id: b.id, layers: b.layers })) };
+  history.entries.unshift(entry);
   history.entries.length = Math.min(history.entries.length, HISTORY_LIMIT);
   client.versionHistory.set(version, history);
+  client.experience.save?.(entry);
+}
+
+// Full reviews remain bound to the game seat. Durable summaries follow the
+// configured profile even when the server assigns this session a new player id.
+function entriesFor(client, version) {
+  const rows = new Map();
+  for (const row of client.experience?.read?.(version) ?? []) rows.set(row.id, row);
+  if (client.historyPlayer === client.playerId) {
+    for (const row of client.versionHistory?.get(version)?.entries ?? []) rows.set(row.id, row);
+  }
+  return [...rows.values()].sort((a, b) => b.settled_at - a.settled_at || b.id.localeCompare(a.id))
+    .slice(0, HISTORY_LIMIT);
 }
 
 function roomContext(client) {
@@ -224,13 +241,15 @@ function roomContext(client) {
 }
 
 export function recentMatches(client, data = {}, match = null) {
-  if (!client.versionHistory?.size || client.historyPlayer !== client.playerId) return [];
   const target = match ?? roomContext(client);
   if (!target?.content || target.train || target.test || target.vanilla === false || !target.mode) return [];
-  const entries = client.versionHistory.get(target.version)?.entries ?? [];
+  const entries = entriesFor(client, target.version);
   return entries.filter(entry => comparable(entry, target)).slice(0, 3)
-    .map(({ content, band, bonds, ...entry }) => ({
-      ...entry, band, band_name: data.bands?.[band]?.name,
+    .map(({ content, band, bonds, worst_round, ...entry }) => ({
+      ...entry, version_label: target.version_label ?? entry.version_label ?? entry.version,
+      band, band_name: data.bands?.[band]?.name,
+      worst_round: worst_round && { ...worst_round,
+        enemies: worst_round.enemies.map(e => ({ ...e, name: data.enemies?.[e.id]?.name })) },
       bonds: bonds.map(b => ({ ...b, name: data.bonds?.[b.id]?.name })),
     }));
 }
@@ -239,16 +258,19 @@ export function recentMatches(client, data = {}, match = null) {
 // records to the active room's name tables or its rules.
 export function historyByVersion(client, requested) {
   const versions = [];
-  if (client.historyPlayer === client.playerId) {
-    for (const [version, history] of client.versionHistory ?? []) {
-      if (requested && version !== requested) continue;
-      const { version_label } = history.entries[0];
-      const matches = history.entries.slice(0, requested ? HISTORY_LIMIT : 3)
-        .map(({ version, version_label, ...row }) => row);
-      versions.push({ version, version_label, retained: history.entries.length, matches });
-    }
+  const ids = requested ? [requested] : new Set([
+    ...(client.historyPlayer === client.playerId ? client.versionHistory?.keys() ?? [] : []),
+    ...(client.experience?.versions?.() ?? []),
+  ]);
+  for (const version of ids) {
+    const entries = entriesFor(client, version);
+    if (!entries.length) continue;
+    const version_label = entries[0].version_label ?? versionInfo(client.welcome, version).label;
+    const matches = entries.slice(0, requested ? HISTORY_LIMIT : 3)
+      .map(({ version, version_label, ...row }) => row);
+    versions.push({ version, version_label, retained: entries.length, matches });
   }
-  return { versions };
+  return { versions, experience: client.experience?.status };
 }
 
 export function reviewTarget(client, requested) {
@@ -265,7 +287,7 @@ export function reviewTarget(client, requested) {
   else if (!room) log = here;
   else if (live) log = ownGame ? here : null;
   else log = [here, latest].find(item => item && comparable(item.lines[0], room));
-  const match = log?.lines[0] ?? (room?.version === version ? room : null);
+  const match = log?.lines[0] ?? (room?.version === version ? room : requested ? entriesFor(client, version)[0] : null);
   return { log, match, version, version_label: match?.version_label ?? versionInfo(client.welcome, version).label,
     scope: log ? (ownGame && live ? 'current' : 'previous') : 'none' };
 }
@@ -299,6 +321,7 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
   let matchId = null;
   client.versionHistory = new Map();
   client.historyPlayer = client.playerId;
+  client.experience = openExperience(client, env);
   /** The latest state of the prep under way: the round line it will become, and the funds left in it. */
   let prep = null;
 
@@ -421,7 +444,7 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
     } finally {
       settled = identity ?? null;
       current = prep = null;
-      rememberResult(client, line);
+      rememberResult(client, line, now());
     }
   }));
 

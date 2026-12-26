@@ -291,6 +291,8 @@ observation 里的所有帧都是「**最后一次收到的**」。因此一个�
 
 用 `g.band { bandId }` 选择。开局和选策略时可参考 `recent_matches`，每条标明 `id`、`version`、`version_label`、`mode` 和 `difficulty`。`worst_round` 取结算掉血最多的回合，缺少结算帧时只对比相邻生命值。第三期上半和下半分别使用 `act3autochess@V3_1` 和 `act3autochess@V3_1_1`。版本投票通过后才按新版本读取记录。
 
+建房、进房、开局及房间待机、确认信息和选择策略时，MCP 自动读取当前档案。同版本内容、模式和难度的最近 3 局按 `settled_at`（Unix 毫秒）倒序排列。`worst_round.enemies` 列出这一回合漏掉最多的两类敌人和数量，有数据时附中文名。`experience.scope` 为 `local`（本机档案）、`shared`（同一 HTTP 登录共用）或 `session`（仅当前会话）。`read_error` 和 `write_error` 给出存取失败的原因。
+
 选卡动作的 `reply` 是服务器应答。`evidence=observed` 表示看到了对应变化，此时 `updated=true`。`different_outcome` 表示实际结果不同，`phase_changed` 表示仅看到阶段推进，`pending` 表示仍在等变化，`session_changed` 表示原会话或对局已变化。已收到成功应答时不要重复提交。策略请求失败时，`rejected` 表示服务器明确拒绝，`unconfirmed` 表示没能确认请求结果。
 
 ## `sp_draft`（机变）

@@ -33,7 +33,7 @@ export const INSTRUCTIONS = [
   '- 规程的 temp 是独立装备栏，equipment.overflow 是暂存数。看 catalog 的 use、mergeable 和 fuse_with。合成可能取下已穿戴的装备，核对回执 gained 和 removed 后重新穿戴。满槽替换会销毁原装备。',
   '',
   '决策',
-  '- 开局先看 recent_matches。按完整 room.version 区分各期上下半，只参考本版同内容、模式和难度的记录。留意托管标记 autoplay、掉血最多的回合和漏怪数，再根据本局敌人和盟约决定。',
+  '- 开局先看自动带入的 recent_matches，按完整版本、内容、模式和难度匹配。留意托管标记 autoplay，结合 worst_round 的部署和主要漏怪 enemies，先核对本局路线、敌人和盟约，再决定怎么调整。经验可能来自往次会话，shared 表示同一登录共用。',
   '- stronghold_review 默认跟随当前对局。首战之前看开局摘要。history:true 可按版本查看战绩，version 可指定 connect 中的完整版本 ID。跨版本查阅时分开记录结论。',
   '- 选策略之前读 method.round、method.build、method.place、tutorial.bonds、tutorial.sp。',
   '- 每回合的决定由你在当回合读完局面后作出：地图、敌人、商店和盟约都在变化，阵容、坐标和购买清单来自当回合的 observe。',

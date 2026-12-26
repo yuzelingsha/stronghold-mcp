@@ -355,6 +355,7 @@ export class StrongholdClient extends EventEmitter {
       queuedEvents: this.events.length,
       ...(this.battleSimulation ? { battleSimulation: this.battleSimulation } : {}),
       ...(this.recorder ? { recorder: this.recorder } : {}),
+      ...(this.experience ? { experience: this.experience.status } : {}),
     };
     if (includeRecent) result.recentEvents = this.events.slice(-MAX_RECENT);
     return result;

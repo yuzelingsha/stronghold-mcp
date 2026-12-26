@@ -118,11 +118,11 @@ agent 打的时候在自己的页面上讲解：服务器说明和 `stronghold_o
 
 ## 赛后复盘模板
 
-`stronghold_review` 给出最近一局的逐回合复盘和个人、团队结算。开局和复盘时，`recent_matches` 还会列出同一会话内同玩家、同版本内容、同模式和难度的至多 3 局有效结算，按新到旧排列。刚结算的本局也在其中。留意 `worst_round` 的掉血和部署，以及 `autoplay` 是否开启过托管。中途退出、测试、训练、接管和玩法插件房不计入。无需配置 `STRONGHOLD_RECORD_DIR`。
+`stronghold_review` 给出最近一局的逐回合复盘和个人、团队结算。开局和复盘时，`recent_matches` 自动列出当前档案里同版本、内容、模式和难度的至多 3 局有效结算，按新到旧排列。刚结算的本局也在其中。留意 `worst_round` 的掉血、部署和主要漏怪 `enemies`，以及 `autoplay` 是否开启过托管。中途退出、测试、训练、接管和玩法插件房不计入。无需配置 `STRONGHOLD_RECORD_DIR`。
 
-调用 `stronghold_review` 时，`scope` 区分本局 `current`、往局 `previous` 和暂无记录 `none`。每个版本独立保留 12 局个人战绩及最近一局有效结算的复盘。用 `history:true` 分版本查看，单独查看某个版本时传 `stronghold_connect` 返回的完整 `version` ID。各期上下半即使有相同的策略名也分别复盘。
+调用 `stronghold_review` 时，`scope` 区分本局 `current`、往局 `previous` 和暂无逐回合记录 `none`。每个版本独立保留 12 局个人战绩，最近一局有效结算的详细复盘只在当前玩家会话可用。新会话即使 `available:false` 也可读开局的 `recent_matches`。用 `history:true` 分版本查看，单独查看某个版本时传 `stronghold_connect` 返回的完整 `version` ID。
 
-跨 MCP 会话的长期经验由 agent 自己读写本地笔记，按完整版本 ID 分开。网页“我的经验”的置顶心得和草稿只留在该浏览器。两边彼此独立。
+本地 stdio 默认跨会话保存摘要。HTTP 服务需要管理员指定 `STRONGHOLD_EXPERIENCE_PROFILE`，持同一登录的使用者共用一个档案。通过 `stronghold_review({"history":true})` 的 `experience` 可查看范围和存取错误。写入失败时对局继续，当前会话仍保留摘要。MCP 不读取聊天、旧版日志或网页“我的经验”。要保存文字心得，可以另用本地笔记。
 
 在任务提示词的固定部分加上：
 

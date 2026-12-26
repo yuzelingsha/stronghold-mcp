@@ -82,9 +82,13 @@ export function registerTools(server, client, { env = process.env, gameData = ga
         if (!updated) return { ...reply, updated, note: '服务器已接受，房间状态还未同步，请再次观察。' };
         const room = client.last['room.state'];
         const version = selectedVersion(client);
-        const data = type === 'room.start' && client.versionHistory?.has(version.id) ? await gameData().catch(() => ({})) : {};
-        const recent = type === 'room.spectate' ? [] : recentMatches(client, data);
+        let recent = type === 'room.spectate' ? [] : recentMatches(client);
+        if (type === 'room.start' && recent.length) {
+          const data = await gameData().catch(() => ({}));
+          recent = recentMatches(client, data);
+        }
         return { ...reply, updated, room: room.code, version: version.id, version_label: version.label,
+          experience: client.experience?.status,
           ...(recent.length ? { recent_matches: recent } : {}),
           ...(room.inMatch ? { phase: client.last['m.public']?.phase } : {}) };
       }
@@ -142,6 +146,7 @@ export function registerTools(server, client, { env = process.env, gameData = ga
     if (obs.room.code && (!obs.room.in_match || ['INFO_CHECK', 'BAND_DRAFT'].includes(obs.phase))) {
       const recent = recentMatches(client, data);
       if (recent.length) obs.recent_matches = recent;
+      if (client.experience) obs.experience = { ...client.experience.status };
     }
     // Without the data files the frames still render; only the joined names and stats are blank.
     if (dataError) obs.data_error = dataError;
@@ -190,7 +195,7 @@ export function registerTools(server, client, { env = process.env, gameData = ga
 
   server.registerTool('stronghold_review', {
     title: 'Review this match',
-    description: 'Review the current match or the matching room version. Set version to an exact id from connect to inspect that version separately. history:true lists settlements grouped by version (3 per version or up to 12 for a named version). History stays in this player session.',
+    description: 'Review the current match. The detailed log belongs to this player session. history:true reads saved summaries grouped by version (3 per version or 12 for an exact version id from connect). experience.scope is local, shared, or session. At opening, recent_matches only includes matching content, mode and difficulty.',
     inputSchema: z.object({ version: z.string().trim().min(1).max(80).optional(), history: z.boolean().optional() }),
   }, async ({ version: requested, history = false } = {}) => runSafe(async () => {
     if (history) return historyByVersion(client, requested);
@@ -198,8 +203,8 @@ export function registerTools(server, client, { env = process.env, gameData = ga
     if (!log) {
       const opening = !requested && client.last['room.state']?.inMatch;
       return { available: false, scope, version, version_label,
-        reason: opening ? '本局首场作战尚无记录' : '当前会话没有该版本或模式的复盘',
-        recent_matches: match ? recentMatches(client, {}, match) : [] };
+        reason: opening ? '本局首场作战尚无记录' : '当前会话没有该版本或模式的逐回合复盘',
+        recent_matches: match ? recentMatches(client, {}, match) : [], experience: client.experience?.status };
     }
     let data = {}, dataError;
     try {
@@ -209,6 +214,7 @@ export function registerTools(server, client, { env = process.env, gameData = ga
     catch (error) { dataError = error instanceof Error ? error.message : String(error); }
     const review = reviewMatch(log, data);
     return { ...review, scope, version, version_label, recent_matches: recentMatches(client, data, match),
+      experience: client.experience?.status,
       ...(dataError ? { data_error: dataError } : {}) };
   }));
 

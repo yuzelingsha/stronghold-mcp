@@ -353,13 +353,15 @@ game.guide(topic="bonds")                     # 本局全部盟约的目录
 
 先用 `stronghold_connect` 看服务器提供的 `versions`。创建房间可以省略版本使用大厅默认值，也可以传指定的 `version` 和 `modeId`。加入或切换房间后，MCP 按官方版本清单核对数据和规则边界，再回报资源就绪。玩法插件房仍需单独处理。
 
-每个版本单独保留最近 12 局有效结算和最后一场有效结算的完整复盘。开局的 `recent_matches` 只带入同一版本、内容、模式和难度下最近 3 局的个人战绩，含版本名、版本 ID 和托管标记。更换玩家或新建 MCP 会话后清空。
+每个版本单独保留最近 12 局有效结算摘要。建房、进房和开局时，`recent_matches` 自动带入同一版本、内容、模式和难度下最近 3 局的策略、主要盟约、掉血最多的回合、主要漏怪和托管标记。新会话不用手动导入。每版最后一场的逐回合复盘只留在当前玩家会话。
+
+本地 stdio 默认持久化，按游戏地址、登录账号和档案区分。HTTP 默认限当前会话，私有服务可用 `STRONGHOLD_EXPERIENCE_PROFILE` 开启。同一 HTTP 登录和档案下的所有会话共用摘要，改昵称不会切换档案。多人需要隔离时使用独立登录的服务实例。经验目录与网页笔记、可选的逐回合记录互相独立。
 
 | `stronghold_review` 参数 | 返回内容 |
 |---|---|
 | `{}` | 本局复盘。首战前只提示当前版本和可比战绩。房间待机时只匹配当前配置 |
 | `{"history":true}` | 按版本分组的个人战绩，每版最多 3 局，并给出保留局数 |
-| `{"version":"act3autochess@V3_1"}` | 单独查看第三期上半的复盘 |
+| `{"version":"act3autochess@V3_1"}` | 单独查看第三期上半的复盘。新会话没有逐回合记录时可读 `recent_matches` |
 | `{"version":"act3autochess@V3_1_1","history":true}` | 单独查看第三期下半的个人战绩，最多 12 局 |
 
 选卡回执的 `reply` 表示服务器应答，`evidence` 说明玩家实际看到了什么。已接受但只看到切换阶段时，先重新观察。策略结果见 `me.band_decision`。
@@ -472,6 +474,8 @@ MCP 和 driver 启动时会读仓库根目录的 `.env`；**已经在环境里�
 | `STRONGHOLD_DATA_DIR` | 空 | 本机游戏的 `data/` 目录；不设则从服务器 `/data/` 取 observation 用的数据 |
 | `STRONGHOLD_FIELD_REGION` | `9,12,2,10` | 本座位半场的 `r0,r1,c0,c1`，默认即游戏 `GEO.FIELD` |
 | `STRONGHOLD_RECORD_DIR` | 空 | 每局一个 `.jsonl` 写到这个目录，供赛后复盘（见 [docs/prompting.md](docs/prompting.md)）；空 = 不记录 |
+| `STRONGHOLD_EXPERIENCE_DIR` | 系统状态目录下的 `stronghold-mcp/experience` | 持久化有效结算摘要。依次使用 `XDG_STATE_HOME`、`LOCALAPPDATA` 或 `~/.local/state`。设为 `off` 仅保留当前会话 |
+| `STRONGHOLD_EXPERIENCE_PROFILE` | 本地 `default`，HTTP 空 | 指定独立档案。HTTP 服务只有指定档案才跨会话共用，和 stdio 分开 |
 | `MCP_TRANSPORT` | `stdio` | `http` = Streamable HTTP |
 | `MCP_HTTP_HOST` / `MCP_HTTP_PORT` | `127.0.0.1` / `8787` | HTTP 传输监听地址 |
 | `MCP_HTTP_USER` / `MCP_HTTP_PASSWORD` | 空 | HTTP 传输的 Basic Auth；未设置时依次用 `STRONGHOLD_AUTH_*`、`SP_AUTH_*` |
@@ -514,6 +518,7 @@ stronghold-mcp/
 │   ├── observation.js         帧 + 数据文件 → 决策用快照
 │   ├── observe-log.js         增量观察（rev / since）
 │   ├── recorder.js            本地对局记录（STRONGHOLD_RECORD_DIR）
+│   ├── experience.js          按版本保存和读取结算摘要
 │   ├── guide.js               stronghold_guide：教程章节 + 本局参考页
 │   ├── guide-notes.js         教程章节（对照源码核实，数字取自 config.json）
 │   ├── gamedata.js            observation 用的数据文件（服务器 /data/ 或本机目录）
