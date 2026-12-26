@@ -75,7 +75,7 @@ export async function startFakeServer(options = {}) {
       try { msg = JSON.parse(data.toString()); } catch { return; }
       if (state.silent.has(ws)) return;
       if (msg.t === 'ping') {
-        sendTo(ws, { t: 'pong', c: msg.c, s: Date.now() });
+        sendTo(ws, { t: 'pong', c: msg.c, s: Date.now(), rid: msg.rid });
         return;
       }
       if (msg.t === 'hello') {

@@ -9,12 +9,14 @@ const DATA = {
   chess: { chess_a: { name: '甲' }, chess_a_e: { name: '甲', isGolden: true }, chess_b: { name: '乙' } },
   bonds: { bond_a: { name: '坚守', thresholds: [3, 6] }, bond_b: { name: '精准', thresholds: [2, 4] } },
   enemies: { enemy_a: { name: '源石虫' } },
-  bands: { band_a: { name: '歌利亚' } },
+  bands: { band_a: { name: '歌利亚' }, band_keep: { name: '结转' } },
+  config: { economy: { leftoverFundsKeptByBands: ['band_keep'] } },
+  items: { i3: { itemType: 'EQUIP' } },
   bosses: { boss_x: { name: '假想敌' } },
 };
 
 const round = (n, overrides = {}) => ({
-  type: 'round', round: n, lp: 30, level: 4, funds_left: 0, deploy_count: 8, deploy_cap: 8,
+  type: 'round', round: n, phase: 'COMBAT', band: 'band_a', lp: 30, level: 4, funds_left: 0, deploy_count: 8, deploy_cap: 8,
   board: [{ kind: 'chess', id: 'chess_a_e', items: ['i1', 'i2'] }, { kind: 'chess', id: 'chess_b' }],
   hand: [], bonds: [{ id: 'bond_b', count: 2, active: true, tier: 1, layers: 9 }],
   ...overrides,
@@ -26,7 +28,7 @@ const result = (lp = 20) => ({
   type: 'result', victory: false, rounds_passed: 9, reason: 'eliminated',
   players: [
     { seat: 1, bot: true, band: 'band_a', lp: 5, stats: { bossDamage: 300, dmgDealt: 900 }, bonds: [{ id: 'bond_a', layers: 40 }], lineup: [{ id: 'chess_b' }] },
-    { seat: 0, me: true, bot: false, band: 'band_a', lp, stats: { bossDamage: 100, dmgDealt: 500 }, bonds: [{ id: 'bond_b', layers: 9 }], lineup: [{ id: 'chess_a_e' }] },
+    { seat: 0, me: true, bot: false, band: 'band_a', rounds_passed: 9, lp, stats: { bossDamage: 100, dmgDealt: 500 }, bonds: [{ id: 'bond_b', layers: 9 }], lineup: [{ id: 'chess_a_e' }] },
   ],
 });
 
@@ -63,7 +65,7 @@ describe('stronghold_review', () => {
 
   it('reads a round: elites, items and bonds, idle ones with what they need', () => {
     const out = reviewMatch(log(round(8, {
-      hand: [{ kind: 'item', id: 'i3' }, { kind: 'chess', id: 'chess_b' }],
+      prep: { hand: [{ kind: 'item', id: 'i3' }, { kind: 'chess', id: 'chess_b' }], temp: [], enemies: [] },
       bonds: [{ id: 'bond_a', count: 2, active: false, tier: 0, layers: 30 }, { id: 'bond_b', count: 2, active: true, tier: 1, layers: 9 }],
     })), DATA);
     const [r] = out.rounds;
@@ -75,18 +77,21 @@ describe('stronghold_review', () => {
 
   it('merges consecutive rounds into one finding', () => {
     const low = (n) => round(n, { level: 2 });
-    const { findings } = reviewMatch(log(low(5), low(6), low(7), round(8), low(9)), DATA);
+    const match = log(low(5), low(6), low(7), round(8), low(9));
+    match.lines[0].difficulty = 'ABYSS';
+    const { findings } = reviewMatch(match, DATA);
     assert.ok(findings.includes('第 5～7 回合、第 9 回合调度中心等级低于参考曲线'), findings.join('|'));
   });
 
   it('states the gaps as facts', () => {
     const idle = [{ id: 'bond_a', count: 2, active: false, tier: 0, layers: 25 }];
     const { findings } = reviewMatch(log(
-      round(4, { deploy_count: 6, funds_left: 5, bonds: idle, hand: [{ kind: 'item', id: 'i3' }] }),
+      round(4, { deploy_count: 6, funds_left: 5, bonds: idle,
+        prep: { hand: [{ kind: 'item', id: 'i3' }], temp: [], enemies: [] } }),
       { type: 'battle', round: 4, report: { leaked_by_enemy: { enemy_a: 6 } } },
       round(5, { lp: 24, level: 3 }),
     ), DATA);
-    for (const text of ['第 4 回合场上没有站满', '第 4 回合有未激活的盟约堆着 20 层以上', '第 4 回合休整期结束时剩下 3 资金以上', '第 4 回合整备区留着没穿的装备', '第 4 回合掉了 6 点生命值，漏掉 源石虫×6']) {
+    for (const text of ['第 4 回合场上没有站满', '第 4 回合有未激活的盟约堆着 20 层以上', '第 4 回合休整期结束时剩下 3 资金以上', '第 4 回合休整结束前还有装备留在手中', '第 4 回合掉了 6 点生命值，漏掉 源石虫×6']) {
       assert.ok(findings.includes(text), `${text} in ${findings.join('|')}`);
     }
     for (const line of findings) assert.doesNotMatch(line, /应该|建议|需要/);
@@ -95,9 +100,9 @@ describe('stronghold_review', () => {
   it('adds up the funds lost at prep end, leaving out a band that keeps them', () => {
     const { findings } = reviewMatch(log(round(1, { funds_left: 2 }), round(2, { funds_left: 1 })), DATA);
     assert.ok(findings.includes('全局在休整期结束时丢掉 3 资金'));
-    const kept = { ...DATA, config: { economy: { leftoverFundsKeptByBands: ['band_keep'] } } };
-    const none = reviewMatch(log(round(1, { funds_left: 2, band: 'band_keep' })), kept).findings;
-    assert.ok(!none.some((line) => line.includes('丢掉')));
+    const kept = reviewMatch(log(round(1, { funds_left: 2, band: 'band_keep' })), DATA);
+    assert.equal(kept.rounds[0].funds_after_prep, 'carry');
+    assert.ok(!kept.findings.some((line) => line.includes('丢掉')));
   });
 
   it('lists the seats with this one first and its share of the boss damage', () => {

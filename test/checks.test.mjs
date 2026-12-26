@@ -13,6 +13,7 @@ const DATA = {
     pair: { chessId: 'pair', baseId: 'pair', name: '对子', upgradeNum: 2, position: 'RANGED', dmgType: 'arts', stats: { blockCnt: 0 }, bonds: [], rangeGrid: [[0, 1]] },
   },
   items: { sword: { name: '重刃' } },
+  bands: { band_x: { bandId: 'band_x' }, band_keep: { bandId: 'band_keep' } },
   bonds: {
     stead: { bondId: 'stead', name: '坚守', thresholds: [3, 6], countMode: 'BOARD' },
     swift: { bondId: 'swift', name: '迅捷', thresholds: [2, 4], countMode: 'BOARD' },
@@ -234,12 +235,12 @@ describe('checks', () => {
     has(lines, '场上 1/8，还能上 7 名');
     has(lines, '整备区道具 重刃（g.equip 生效）');
     has(lines, '整备区已满，买入前先卖出或上场');
-    has(lines, '资金 4，休整期结束时清零，买入或刷新用完（刷新 1 资金一次）');
+    has(lines, '剩余 4 资金在本次休整结束时清零。');
   });
 
   it('puts funds about to vanish ahead of the rest of the work', () => {
     const lines = checks(state({ priv: { deployCount: 1, deployCap: 8, funds: 4, nextEnemies: [{ enemyKey: 'drone', count: 1 }] } }));
-    assert.match(lines[1], /^资金 4/);
+    assert.equal(lines[1], '剩余 4 资金在本次休整结束时清零。');
   });
 
   it('counts bench singles and leaves pairs and elites out', () => {
@@ -251,7 +252,9 @@ describe('checks', () => {
   });
 
   it('keeps funds a band carries over out of it', () => {
-    assert.ok(!checks(state({ priv: { funds: 4, bandId: 'band_keep' } })).some((line) => line.includes('清零')));
+    const lines = checks(state({ priv: { funds: 4, bandId: 'band_keep' } }));
+    has(lines, '剩余 4 资金可带入下一回合。');
+    assert.ok(!lines.some((line) => line.includes('清零')));
   });
 
   it('stays short, keeping the first lines', () => {

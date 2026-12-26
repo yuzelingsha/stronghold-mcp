@@ -82,7 +82,7 @@ function seat(dir) {
   const client = new StrongholdClient({ wsUrl: 'ws://127.0.0.1:9/ws', httpUrl: 'http://127.0.0.1:9', authUser: '', authPassword: '' });
   client.feed = (...frames) => { for (const frame of frames) client._onMessage(JSON.stringify(frame), false); };
   client.feed({ t: 'welcome', playerId: 'p_me', token: 'secret-token', content: { vanilla: 'content_v1' } }, room, priv);
-  const status = attachRecorder(client, { env: { STRONGHOLD_RECORD_DIR: dir ?? '' }, now: () => NOW });
+  const status = attachRecorder(client, { env: { STRONGHOLD_RECORD_DIR: dir ?? '', STRONGHOLD_EXPERIENCE_DIR: 'off' }, now: () => NOW });
   return { client, status };
 }
 
@@ -210,9 +210,14 @@ describe('the match recorder', () => {
     const { client, status } = seat(dir);
     client.feed(pub({ phase: 'PREP' }));
     client.emit('battle.report', { round: 1, kind: 'normal', reason: 'cleared', report: { leaks: 0 } });
-    client.feed(pub());
-    assert.deepEqual(lines(status.file).map((line) => line.type), ['match', 'round', 'battle']);
-    assert.equal(lines(status.file)[0].stage, 'stage_a');
+    client.feed({ ...priv, ready: true, funds: 0, board: [{ ...priv.board[0], uid: 9 }] }, pub());
+    const written = lines(status.file);
+    assert.deepEqual(written.map((line) => line.type), ['match', 'battle', 'round']);
+    const [match, battle, round] = written;
+    assert.equal(match.stage, 'stage_a');
+    assert.equal(battle.round, round.round);
+    assert.equal(round.board[0].uid, 9);
+    assert.equal(round.funds_left, priv.funds);
     assert.equal(files(dir).length, 1);
   });
 
@@ -223,7 +228,7 @@ describe('the match recorder', () => {
     client.emit('battle.report', { round: 1, kind: 'normal', reason: 'cleared', report: { leaks: 0 } });
     client.feed(pub({ phase: 'SETTLE' }), pub({ phase: 'PREP', round: 2 }), { ...priv, funds: 2 }, pub({ phase: 'SETTLE', round: 2 }));
     const written = lines(status.file);
-    assert.deepEqual(written.map((line) => line.type), ['match', 'round', 'battle', 'round']);
+    assert.deepEqual(written.map((line) => line.type), ['match', 'battle', 'round', 'round']);
     assert.deepEqual(written.filter((line) => line.type === 'round').map((line) => [line.round, line.phase, line.funds_left]), [[1, 'COMBAT', 7], [2, 'COMBAT', 2]]);
   });
 
@@ -241,7 +246,10 @@ describe('the match recorder', () => {
     const { client, status } = seat(dir);
     client.feed(pub({ phase: 'PREP', round: 14 }));
     client.emit('battle.report', { round: 14, report: {} });
-    assert.equal(lines(status.file).find((line) => line.type === 'round').phase, 'FINAL_ASSAULT');
+    client.feed(pub({ phase: 'SETTLE', round: 14 }));
+    const round = lines(status.file).find((line) => line.type === 'round');
+    assert.equal(round.phase, 'FINAL_ASSAULT');
+    assert.equal(round.prep_only, true);
   });
 
   it('keeps the latest match in memory without a directory', () => {
@@ -250,7 +258,7 @@ describe('the match recorder', () => {
     client.feed(pub({ phase: 'PREP' }));
     client.emit('battle.report', { round: 1, report: {} });
     client.feed(result);
-    assert.deepEqual(client.matchLog.lines.map((line) => line.type), ['match', 'round', 'battle', 'result']);
+    assert.deepEqual(client.matchLog.lines.map((line) => line.type), ['match', 'battle', 'round', 'result']);
     const first = client.matchLog.id;
     client.feed({ ...pub({ round: 1 }) });
     assert.notEqual(client.matchLog.id, first);

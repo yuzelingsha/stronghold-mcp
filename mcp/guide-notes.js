@@ -95,7 +95,7 @@ export const CHAPTERS = Object.freeze([
     lines: (c) => [
       `一局共 ${c.lastRound} 回合。第 ${c.bossRound} 回合是最终攻势（对敌方领袖作战）。${c.hidden ? `达成条件时，第 ${c.hiddenRound} 回合进入隐秘核心（条件见“生命值与漏怪”）。` : ''}`,
       '开局先看本局信息。有 setup.bond_choice 时可用 g.bondGroup 选核心盟约组。带当前 setup_revision 调用 g.infoReady，轮到自己后用 g.band 选择策略。',
-      c.regulation && '出现 CUSTOM_CHECK 时用 g.diyBring 确认已配置且未被禁用的自编槽位，按 custom_lineup.limits 分档计数。slots 传 [] 表示不带自编。',
+      c.regulation && '出现 CUSTOM_CHECK 时用 g.diyBring 确认已配置且未被禁用的自编槽位，按 custom_lineup.limits 分档计数。slots 传 [] 表示跳过自编。',
       ...(c.solo ? [] : ['确认本局信息时，玩家可以发起重随（room.rerollSetup）：observe 出现 reroll_vote，倒计时暂停，所有真人玩家同意后重抽本局设置，一人反对就取消。awaiting_me 为 true 时用 g.rerollVote { voteId, agree } 表态。']),
       `每回合：回合开始 → 休整期（买卖、摆放、装备，完成后 g.ready）→ 作战 → 结算。${c.spRounds.length ? `第 ${c.spRounds.join('、')} 回合在休整期之前有机变阶段（sp_draft，g.choice { idx } 选卡）。` : ''}`,
       ...(c.solo ? [] : ['联机时，作战后有队友漏怪、且有队友完美作战，就进入联防阶段：完美作战的队友（至多' + c.maxHelpers + '名）替漏怪的玩家迎击逃脱的敌人。']),
@@ -287,11 +287,11 @@ export const CHAPTERS = Object.freeze([
     lines: () => [
       '回合内归因：掉血时从总输出、范围覆盖、对空、阻挡四方面找原因，对照 battle.report 和 hp_now 找证据。',
       '结算看到 review_request 后先读 stronghold_review。对比守住和失守的回合，用 formation 看站位和朝向，用 operations 还原买卖、刷新和升本。personal_report 为真才表示普通战报的漏怪数和服务端吻合。注意联防后实际掉血。',
-      '若连接时有 recovered 待办，先按 match_id 读取原局。选 rounds 可展开 reports，按 uid 对照操作与站位，用 ground_lanes 核查路线。根据记录写观察和建议，原玩家动机不明时注明推测。',
+      '若连接时有 recovered 待办，先按 match_id 读取原局。选 rounds 可展开 reports，按 uid 对照操作与站位，用 ground_lanes 核查路线。根据记录写观察和建议，推测原玩家动机时明确标注。',
       '由你调用 stronghold_submit_review 写下适用条件、阵容配合、相对站位和运营取舍。每项引用 review_request.rounds 中的回合。回执 saved 表示已接收，persisted 表示已跨会话保存。还有待办时继续补完，再开新局。',
       '开局核对 player_reviews 的适用条件，休整时用 player_reminder 检验旧办法。需要完整修正某篇心得时，在新复盘的 revises 里填旧心得的 source。旧稿仍能从历史查询。',
-      '开局看 lessons，休整时看 lesson_reminders。重复出现的情况标记 repeated，已观察到改善的标记 improved。cleared 表示有证据表明这次没有重现，recheck 表示原来的成功经验需要重看。这两类会退出后续提醒。',
-      '留意经验里的具体敌人、干员、盟约和资金规则。托管回合不参与判断。单局零漏怪只说明当时守住了，换了地图或敌人还要重新检查。',
+      '开局看 lessons，休整时看 lesson_reminders。重复出现的情况标记 repeated，已观察到改善的标记 improved。cleared 表示可比回合的证据显示问题已消失，recheck 表示原来的成功经验需要重看。这两类会退出后续提醒。',
+      '留意经验里的具体敌人、干员、盟约和资金规则。判断个人打法时排除托管回合。单局零漏怪只说明当时守住了，换了地图或敌人还要重新检查。',
       '评价一局看证据：结算的 victory、rounds_passed、bossDamage 和 stronghold_review 的数字。',
     ],
   },

@@ -155,7 +155,7 @@ export function registerTools(server, client, { env = process.env, gameData = cl
   for (const event of ['welcome', 'room.left', 'socket.close']) client.on(event, () => { lastSent = null; });
   server.registerTool('stronghold_observe', {
     title: 'Observe the match',
-    description: 'Read room version, phase, choices, clock.remaining_ms and player state. Check connected and has_frames. Compact (default) puts static records in catalog. Full joins stats onto pieces. Repeated reads in a phase return changes since your previous observe or since the requested rev. Retain unchanged sections and drop removed ones. Set resync:true for a whole snapshot. includeField/includeReport=false omit those sections. In PREP pass the latest rev to stronghold_action_batch.',
+    description: 'Read room version, phase, choices, clock.remaining_ms and player state. Check connected and has_frames. Compact (default) puts static records in catalog. Full joins stats onto pieces. Repeated reads in a phase return changes since your previous observe or since the requested rev. Retain unchanged sections and drop removed ones. Set resync:true for a whole snapshot. includeField/includeReport=false omit those sections. In PREP pass the latest rev to stronghold_action_batch. During a match, tell the user in plain text what you are doing: one or two sentences in the same reply as your next tool call.',
     inputSchema: z.object({
       detail: z.enum(['full', 'compact']).optional(),
       since: z.number().int().min(1).optional(),

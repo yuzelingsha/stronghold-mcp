@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 
 import { InMemoryTransport, LATEST_PROTOCOL_VERSION } from '@modelcontextprotocol/server';
 
@@ -10,7 +11,7 @@ import { createMcpServer } from '../mcp/server.js';
 
 /** What a client receives when it opens a session: the initialize result and the tool list. */
 async function handshake(client, env) {
-  const server = createMcpServer(client, { env, gameData: async () => ({}) });
+  const server = createMcpServer(Object.assign(new EventEmitter(), client), { env, gameData: async () => ({}) });
   const [peer, transport] = InMemoryTransport.createLinkedPair();
   const replies = new Map();
   peer.onmessage = (message) => { if (message.id !== undefined) replies.set(message.id, message); };

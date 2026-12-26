@@ -142,7 +142,7 @@ describe('guide', () => {
     assert.match(text('tutorial.flow'), /第 2 回合在休整期之前有机变阶段/);
     assert.match(text('tutorial.flow'), /1–2:45/);
     assert.match(text('tutorial.shop'), /依次为 4、5、6/);
-    assert.match(text('tutorial.shop'), /持有玛恩纳（band_mlynar）/);
+    assert.match(text('tutorial.shop'), /me\.funds_after_prep.*reset.*清零.*carry.*带入下一回合.*unknown.*核对规则/);
     assert.match(text('tutorial.shop'), /基础价依次为 5、8，最高 3 级/);
     assert.match(text('tutorial.shop'), /1阶2、2阶3、3阶3/);
     assert.match(text('tutorial.lp'), /层数总和大于 350/);

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
+import { StrongholdClient } from '../mcp/game-client.js';
 import { lookup } from '../mcp/gamedata.js';
 import { commsView, fieldRegion, observation, rangeTiles, secondsLeft } from '../mcp/observation.js';
 import { registerTools, toolMode } from '../mcp/tools.js';
@@ -183,7 +184,7 @@ describe('observation', () => {
     const s = state();
     Object.assign(s.last['m.public'], {
       phase: 'SP_DRAFT',
-      sp: { eventId: 'ev', name: '道具补给', desc: 'd', turn: 'p1', picks: {}, taken: { p2: 1 }, cards: [
+      sp: { eventId: 'ev', name: '道具补给', desc: 'd', turn: 'p1', picks: { p2: 1 }, taken: { 1: 'p2' }, cards: [
         { idx: 0, kind: 'item', id: 'item_a', name: '头盔', desc: 'hp', tier: 3, price: 0, soldOut: false },
         { idx: 1, kind: 'item', id: 'item_b', name: '玩偶', desc: 'coin', tier: 2, price: 0, soldOut: true },
       ] },
@@ -446,7 +447,7 @@ describe('MCP tools', () => {
   function register(env) {
     const tools = new Map();
     const server = { registerTool: (name, _meta, handler) => tools.set(name, handler) };
-    const client = { snapshot: () => ({}), connected: false };
+    const client = new StrongholdClient();
     registerTools(server, client, { env, gameData: async () => { throw new Error('offline'); } });
     return tools;
   }
@@ -460,10 +461,15 @@ describe('MCP tools', () => {
 
   it('says what a player readying with funds left will lose', async () => {
     const tools = new Map();
-    const client = { action: async () => ({ ok: true }), snapshot: () => ({ last: { 'm.private': { funds: 3, bandId: 'band_x' } } }) };
-    registerTools({ registerTool: (name, _meta, handler) => tools.set(name, handler) }, client, { env: {}, gameData: async () => ({}) });
+    const client = new StrongholdClient();
+    client.last['m.private'] = { funds: 3, bandId: 'band_x' };
+    client.action = async () => ({ reply: { t: 'ok' } });
+    registerTools({ registerTool: (name, _meta, handler) => tools.set(name, handler) }, client, {
+      env: {}, gameData: async () => ({ config: {}, bands: { band_x: {} } }),
+    });
     const ready = await tools.get('stronghold_action')({ type: 'g.ready', fields: { ready: true } });
     assert.equal(ready.structuredContent.funds_left, 3);
+    assert.equal(ready.structuredContent.funds_after_prep, 'reset');
     const undo = await tools.get('stronghold_action')({ type: 'g.ready', fields: { ready: false } });
     assert.equal(undo.structuredContent.funds_left, undefined);
   });

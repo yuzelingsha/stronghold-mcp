@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 
 import { bondEffect, MESSAGE_LIMIT, nextMilestone, observation } from '../mcp/observation.js';
 import { registerTools } from '../mcp/tools.js';
@@ -174,7 +175,13 @@ describe('messages in an observation', () => {
 describe('observe within one phase', () => {
   function tools(snapshot) {
     const map = new Map();
-    const client = { snapshot: () => snapshot.current, connected: true };
+    const client = new EventEmitter();
+    client.connected = true;
+    client.frameAt = {};
+    client.snapshot = () => {
+      client.last = snapshot.current.last;
+      return snapshot.current;
+    };
     registerTools({ registerTool: (name, _meta, handler) => map.set(name, handler) }, client, { env: {}, gameData: async () => DATA });
     return map.get('stronghold_observe');
   }
