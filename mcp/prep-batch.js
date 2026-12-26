@@ -161,7 +161,12 @@ export function waitForChange(client, expected, before, action) {
       if (!sameTurn(turn, expected)) return done(null);
       if (turn.own !== before || action.type === 'g.move') {
         const verified = verifyChange(before, turn.own, action);
-        if (verified) return done(verified);
+        if (verified) {
+          // One path for individual and batched actions. A sent request or
+          // even an ok alone is not evidence of what changed on this turn.
+          client.emit('prep.verified', { action, pub: turn.pub, before, after: turn.own });
+          return done(verified);
+        }
       }
       if (budgetError(turn.clock)) done(null);
     };

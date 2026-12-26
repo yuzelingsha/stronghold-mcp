@@ -61,6 +61,7 @@ export function wearableItems(pieces, data) {
 function roundView(line, battle, data, match) {
   const rule = fundsAfterPrep(data, line.band, line.command_effect, match.vanilla);
   const chessName = (id) => data.chess?.[id]?.name ?? id;
+  const itemName = (id) => data.items?.[id]?.name ?? id;
   const bondName = (id) => data.bonds?.[id]?.name ?? id;
   const board = list(line.board).filter((piece) => piece.kind === 'chess');
   const bonds = list(line.bonds);
@@ -74,6 +75,7 @@ function roundView(line, battle, data, match) {
     round: line.round,
     phase: line.phase,
     autoplay: !!line.autoplay,
+    prep_only: !!line.prep_only,
     lp: orNull(line.lp),
     lp_lost: null,
     level: orNull(line.level),
@@ -86,6 +88,17 @@ function roundView(line, battle, data, match) {
     items_on_board: board.reduce((sum, piece) => sum + list(piece.items).length, 0),
     items_in_hand: line.prep && data.items ? wearableItems([...line.prep.hand, ...line.prep.temp], data).length : null,
     lineup: board.map((piece) => chessName(piece.id)),
+    formation: list(line.board).filter(p => ['chess', 'token'].includes(p.kind)).map(p => ({
+      ...(p.kind === 'token' ? { token: true, name: data.tokens?.[p.id]?.name ?? p.id } : { name: chessName(p.id) }),
+      row: orNull(p.row), col: orNull(p.col), dir: orNull(p.dir),
+      ...(p.golden || data.chess?.[p.id]?.isGolden ? { elite: true } : {}),
+      ...(p.items?.length ? { items: p.items.map(itemName) } : {}) })),
+    ...(line.prep ? {
+      enemies: line.prep.enemies.map(id => data.enemies?.[id]?.name ?? id),
+      operations: list(line.prep.operations).map(({ id, ...op }) =>
+        id ? { ...op, name: data.chess?.[id]?.name ?? itemName(id) } : op),
+      ...(line.prep.operations_truncated ? { operations_truncated: true } : {}),
+    } : {}),
     active_bonds: bonds.filter((b) => b.active).sort((a, b) => (b.layers ?? 0) - (a.layers ?? 0))
       .map((b) => ({ bond: bondName(b.id), count: b.count, tier: b.tier, layers: b.layers })),
     idle_bonds: bonds.filter((b) => !b.active && !b.off && b.layers > 0)
@@ -127,6 +140,7 @@ export function reviewedRounds(log, data, me) {
       (line.round === (me?.eliminated_round ?? me?.rounds_passed) ? me?.stats.leaks : null);
     const personal = line.phase === 'COMBAT' && battle?.kind === 'normal' && battle.report && !battle.report.incomplete
       && ['cleared', 'timeout'].includes(battle.reason) && before != null && after != null && after - before === view.leaks;
+    view.personal_report = !!personal;
     return { line, battle, view, personal: !!personal };
   });
 }
@@ -222,6 +236,7 @@ export function reviewMatch(log, data = {}) {
       boss_damage_share: teamBoss > 0 && myBoss != null ? Number((myBoss / teamBoss).toFixed(3)) : null,
     },
     findings: findingsOf(rounds, comparable),
+    operations_note: '只列观察到变化的买卖、升本、刷新和锁店。未等回执或未确认的动作不列，空列表不能证明没有操作。',
     turning_points: worst.map(({ round, lp_lost, leaked, lineup, top_damage }) => ({ round, lp_lost, leaked, lineup, top_damage })),
     rounds,
     seats,

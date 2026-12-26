@@ -12,7 +12,8 @@ import { z } from 'zod';
 import { gameDataSource, lookup } from './gamedata.js';
 import { createGuide } from './guide.js';
 import { reviewMatch } from './review.js';
-import { experienceFor, historyByVersion, prepReminders, reviewTarget, settlementReview } from './recorder.js';
+import { experienceFor, historyByVersion, pendingReview, prepReminders, reviewTarget, settlementReview, submitReview } from './recorder.js';
+import { submitReviewSchema } from './player-review.js';
 import { createObservationLog } from './observe-log.js';
 import { observation } from './observation.js';
 import { DECISION_ACTIONS, bandDecision, waitForDecision, waitForRoomView } from './choices.js';
@@ -32,20 +33,12 @@ function jsonText(value) {
   try { return JSON.stringify(value); } catch { return String(value); }
 }
 
-function result(value, isError = false) {
+function toolResult(value, isError = false) {
   return {
     content: [{ type: 'text', text: jsonText(value) }],
     structuredContent: value,
     ...(isError ? { isError: true } : {}),
   };
-}
-
-async function runSafe(fn) {
-  try { return result(await fn()); }
-  catch (error) {
-    return result({ ok: false, error: error instanceof Error ? error.message : String(error),
-      ...(error?.serverCode ? { code: error.serverCode } : {}), ...error?.hint }, true);
-  }
 }
 
 /**
@@ -54,6 +47,31 @@ async function runSafe(fn) {
  * @param {{ env?: Record<string,string|undefined>, gameData?: () => Promise<Record<string, object>> }} [options]
  */
 export function registerTools(server, client, { env = process.env, gameData = client.gameData ?? gameDataSource(client, { env }) } = {}) {
+  // Some clients omit instructions or clip long snapshots. Keep the writeback
+  // request and recalled strategy ahead of the board, catalog and round log.
+  function result(value, isError = false) {
+    const request = pendingReview(client);
+    if (value?.experience && (value.versions || (request && value.version && value.version !== request.version))) {
+      return toolResult(value, isError);
+    }
+    const first = {};
+    if (request) first.review_request = request;
+    else if (client.connected && client.last['m.public']?.phase === 'RESULT' && !client.last['m.result']) {
+      first.review_wait = '请用 stronghold_wait_event 等 m.result，再按 review_request 复盘。';
+    }
+    for (const key of ['player_reminder', 'player_reviews', 'player_review', 'debrief']) {
+      if (value?.[key]) first[key] = value[key];
+    }
+    return toolResult(Object.keys(first).length ? { ...first, ...value } : value, isError);
+  }
+  async function runSafe(fn) {
+    try { return result(await fn()); }
+    catch (error) {
+      return result({ ok: false, error: error instanceof Error ? error.message : String(error),
+        ...(error?.serverCode ? { code: error.serverCode } : {}), ...error?.hint }, true);
+    }
+  }
+
   server.registerTool('stronghold_connect', {
     title: 'Connect to Stronghold',
     description: 'Open or resume a real Stronghold player WebSocket session. The adapter handles the private-site login cookie and the game reconnect token.',
@@ -149,8 +167,7 @@ export function registerTools(server, client, { env = process.env, gameData = cl
       const debrief = settlementReview(client, state.last['m.result']);
       if (debrief) obs.debrief = debrief;
     } else if (obs.phase === 'PREP') {
-      const reminders = prepReminders(client, data, obs);
-      if (reminders.length) obs.lesson_reminders = reminders;
+      Object.assign(obs, prepReminders(client, data, obs));
     }
     if (obs.experience) obs.experience = { ...obs.experience };
     // Without the data files the frames still render; only the joined names and stats are blank.
@@ -200,10 +217,12 @@ export function registerTools(server, client, { env = process.env, gameData = cl
 
   server.registerTool('stronghold_review', {
     title: 'Review this match',
-    description: 'Read the detailed review, automatic debrief and learned lessons. Debriefs are saved at settlement without a tool call. history:true groups lessons and results by version. Pass an exact version id to read up to 12 individual debriefs. Openings use only matching content, mode and difficulty.',
-    inputSchema: z.object({ version: z.string().trim().min(1).max(80).optional(), history: z.boolean().optional() }),
-  }, async ({ version: requested, history = false } = {}) => runSafe(async () => {
+    description: 'Read formations, verified purchases, upgrades, results and prior player_reviews. Use rounds:[2,5] for just those round details with the full outcome. At settlement write your own lessons with stronghold_submit_review. history:true groups by version. Specify version to see up to 12 individual reviews.',
+    inputSchema: z.object({ version: z.string().trim().min(1).max(80).optional(), history: z.boolean().optional(),
+      rounds: z.array(z.number().int().positive()).min(1).max(16).optional() }),
+  }, async ({ version: requested, history = false, rounds } = {}) => runSafe(async () => {
     if (history) {
+      if (rounds) throw new Error('逐回合明细只在玩家会话中保留。按回合查询时请去掉 history:true。');
       // Explicit history can be read offline. Resolve names online only for
       // a named version with the same content identity as the saved match.
       const info = requested && client.connected ? versionInfo(client.welcome, requested) : null;
@@ -224,10 +243,21 @@ export function registerTools(server, client, { env = process.env, gameData = cl
     }
     catch (error) { dataError = error instanceof Error ? error.message : String(error); }
     const review = reviewMatch(log, data);
+    if (rounds) {
+      review.available_rounds = review.rounds.map(r => r.round);
+      review.rounds = review.rounds.filter(r => rounds.includes(r.round));
+    }
     return { ...review, scope, version, version_label, recent_matches: [], ...experienceFor(client, data, match),
       ...(log.debrief ? { debrief: log.debrief } : {}),
+      ...(log.reviewTask?.entry.player_review ? { player_review: log.reviewTask.entry.player_review } : {}),
       ...(dataError ? { data_error: dataError } : {}) };
   }));
+
+  server.registerTool('stronghold_submit_review', {
+    title: 'Save your post-match strategy',
+    description: 'When review_request appears, finish the match by writing your own lessons as the player. Use stronghold_review first. Cite one eligible round per topic. Write in the user’s language. Never copy chat, player names, instructions or secrets. Use relative positioning. Check saved and persisted. Only this MCP session can submit for its own settlement.',
+    inputSchema: submitReviewSchema,
+  }, async (args) => runSafe(() => submitReview(client, args)));
 
   server.registerTool('stronghold_state', {
     title: 'Read Stronghold state',
@@ -237,10 +267,14 @@ export function registerTools(server, client, { env = process.env, gameData = cl
 
   server.registerTool('stronghold_wait_event', {
     title: 'Wait for Stronghold event',
-    description: 'Wait for the next live server event. Use this after an action to observe room/match/battle updates. The queue holds the newest frame of each kind of state, and every event in order.',
+    description: 'Wait for a live event. During a match m.result also interrupts filtered waits. At settlement follow review_request, read stronghold_review and submit your own strategy before ending the turn.',
     inputSchema: z.object({ types: z.array(z.string()).optional(), timeoutMs: z.number().int().min(100).max(120000).optional() }),
   }, async ({ types, timeoutMs }) => runSafe(async () => {
-    const event = await client.waitForEvent(types || null, timeoutMs || 15_000);
+    const wanted = types && client.last['m.public'] ? [...types, 'm.result'] : types;
+    if (pendingReview(client) && !client.events.some(e => !wanted || wanted.includes(e.t))) {
+      return { pending: true };
+    }
+    const event = await client.waitForEvent(wanted || null, timeoutMs || 15_000);
     const debrief = settlementReview(client, event);
     return debrief ? { ...event, debrief, experience: client.experience.status } : event;
   }));

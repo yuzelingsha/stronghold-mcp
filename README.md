@@ -203,6 +203,7 @@ Environment=SP_PLUGIN_SCRIPTS=trusted
 |---|---|
 | `stronghold_observe` | **决策用的局面快照**（见下文 observation），agent 每回合读这个；带 `since` 只返回变化 |
 | `stronghold_review` | 查看自动复盘、历史经验、逐回合局面和结算。`history:true` 按版本分组，`version` 可指定某个上下半 |
+| `stronghold_submit_review` | 由刚打完这局的模型提交阵容、站位和运营心得，附适用条件和回合证据 |
 | `stronghold_lookup` | 按 id 查一条游戏数据：干员、装备、敌人、召唤物、策略，或盟约（含阈值与成员） |
 | `stronghold_guide` | 游戏教程（数字取自本服务器配置）与本局盟约、策略的参考页（见下文） |
 | `stronghold_action` / `stronghold_protocol` | 发任意协议动作 / 列出全部动作与字段 |
@@ -353,7 +354,9 @@ game.guide(topic="bonds")                     # 本局全部盟约的目录
 
 先用 `stronghold_connect` 看服务器提供的 `versions`。创建房间可以省略版本使用大厅默认值，也可以传指定的 `version` 和 `modeId`。加入或切换房间后，MCP 按官方版本清单核对数据和规则边界，再回报资源就绪。玩法插件房仍需单独处理。
 
-MCP 收到有效结算就自动复盘，无需再调工具。结算事件和结算画面的 `debrief` 最多列出三条经验，每条说明具体回合、观察依据和下次可尝试的调整。MCP 用本局规则和战报在本地分析，不需要模型密钥。
+结算时，MCP 自动生成战报分析 `debrief`，同时向正在玩的模型返回 `review_request`。玩家模型先读 `stronghold_review`，再调用 `stronghold_submit_review`，解释阵容配合、站位和运营选择各自的效果，以及下一局准备怎样调整。MCP 按原局归档，无需额外的模型密钥。若客户端在提交前结束会话，档案里只有战报和规则分析。
+
+开局的 `player_reviews` 最多带回两篇适用的玩家心得。休整时的 `player_reminder` 按分队和回合提示，站位还要匹配地图。新复盘可用 `revises` 修正一篇旧心得，旧稿保留在原局记录里。具体字段见[复盘与写回](docs/prompting.md#结算时自动复盘)。
 
 每个版本保留最近 12 局有效结算。建房、进房和开局时，`lessons` 自动带入同版本、内容、模式和难度下的有效建议，`recent_matches` 提供最近 3 局可比战绩。休整时，`lesson_reminders` 只提醒当前局面相关的经验。后续对局有可比的证据时，MCP 会合并重复经验，撤下已改善的提醒或需要重新评估的成功经验。旧版保存的战绩照常可查。每版最后一场的逐回合记录只留在当前玩家会话。
 
@@ -362,8 +365,9 @@ MCP 收到有效结算就自动复盘，无需再调工具。结算事件和结�
 | `stronghold_review` 参数 | 返回内容 |
 |---|---|
 | `{}` | 本局复盘及可比经验，房间待机时只匹配当前配置 |
+| `{"rounds":[2,5]}` | 只展开第 2、5 回合，保留全局结算、可查回合编号和同组经验 |
 | `{"history":true}` | 按版本查看历史经验、保留局数和最近 3 局战绩 |
-| `{"version":"act3autochess@V3_1"}` | 单独查看第三期上半的复盘。新会话可读 `lessons` 及 `recent_matches` |
+| `{"version":"act3autochess@V3_1"}` | 单独查看第三期上半的复盘。新会话可读 `player_reviews`、`lessons` 及 `recent_matches` |
 | `{"version":"act3autochess@V3_1_1","history":true}` | 单独查看第三期下半的分组经验和最多 12 局复盘摘要 |
 
 选卡回执的 `reply` 表示服务器应答，`evidence` 说明玩家实际看到了什么。已接受但只看到切换阶段时，先重新观察。策略结果见 `me.band_decision`。
@@ -522,6 +526,7 @@ stronghold-mcp/
 │   ├── recorder.js            本地对局记录（STRONGHOLD_RECORD_DIR）
 │   ├── experience.js          按版本保存和读取结算摘要
 │   ├── reflection.js          结算复盘、往局对照和局内提醒
+│   ├── player-review.js       玩家心得、修正和下局提示
 │   ├── guide.js               stronghold_guide：教程章节 + 本局参考页
 │   ├── guide-notes.js         教程章节（对照源码核实，数字取自 config.json）
 │   ├── gamedata.js            observation 用的数据文件（服务器 /data/ 或本机目录）

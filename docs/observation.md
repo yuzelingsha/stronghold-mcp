@@ -293,7 +293,11 @@ observation 里的所有帧都是「**最后一次收到的**」。因此一个�
 
 建房、进房、开局及房间待机、确认信息和选择策略时，MCP 自动读取当前档案。同版本内容、模式和难度的最近 3 局按 `settled_at`（Unix 毫秒）倒序排列。`worst_round.enemies` 列出这一回合漏掉最多的两类敌人和数量，有数据时附中文名。`experience.scope` 为 `local`（本机档案）、`shared`（同一 HTTP 登录共用）或 `session`（仅当前会话）。`read_error` 和 `write_error` 给出存取失败的原因。
 
+开局的 `player_reviews` 最多两篇，包含原局 `source`、地图、分队、胜负、适用条件 `when` 和玩家写下的阵容、站位、运营心得。休整时 `player_reminder` 选一篇同分队、相应回合的心得，只在同地图提示站位。文字只供参考，当前的地图、朝向和攻击范围以本局为准。
+
 开局的 `lessons` 最多三条。每条含往局 ID `source`、回合 `round`、具体对象 `subject`（如有）、证据 `finding`、下次建议 `next`、状态 `status` 和出现该情况的局数 `games`。准备阶段的 `lesson_reminders` 最多两条，按当前来敌、手牌、商店、资金和盟约筛选。`now` 给出当前能考虑的选择。阵容和站位仍需按本局决定。
+
+结算时看到 `review_wait` 先等 `m.result`。看到 `review_request` 后由当前玩家读 `stronghold_review`，再提交 `stronghold_submit_review`。这条待办放在增量观察之外，写回成功后停止返回。等待指定事件时，对局结算也会唤醒等待。
 
 收到有效 `m.result` 时 MCP 自动生成 `debrief`。该字段随结算事件、结算画面和 `stronghold_review` 返回。`reviewed_rounds` 是有本人休整记录的回合数，`autoplay_rounds` 是发现托管的回合数。`debrief.lessons` 给出本局至多三条行动建议，`debrief.updates` 单列已改善或要重看的经验，`compared_to` 可追溯到用于对比的上一场。没有可验证证据时读 `debrief.note`。具体状态见[自动复盘](prompting.md#结算时自动复盘)。
 

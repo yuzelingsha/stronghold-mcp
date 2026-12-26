@@ -82,11 +82,14 @@ python3 -m unittest discover -s python/tests -t python
 | `stronghold_lookup` | One game-data record by id: operator, item, enemy, token, band, bond |
 | `stronghold_action` / `stronghold_protocol` | Send any protocol action / list actions and fields |
 | `stronghold_action_batch` | Use the latest PREP observation's `rev` with 1–16 explicit actions. Check each step and observe again after a stop. |
-| `stronghold_review` | Review the most recent match using its own version |
+| `stronghold_review` | Read formations, verified shop actions, battle results and past player reviews |
+| `stronghold_submit_review` | Save your lineup, positioning and economy decisions for the match you played |
 | `stronghold_connect` / `stronghold_disconnect` / `stronghold_state` / `stronghold_wait_event` | Session, raw frames, events |
 
 `STRONGHOLD_MCP_TOOLS=full` adds one convenience tool per action.
 `MCP_TRANSPORT=http` serves Streamable HTTP at `/mcp` behind Basic Auth; see [docs/deploy.md](docs/deploy.md).
+
+When a match ends, the playing model receives a `review_request`. Read `stronghold_review` and submit the requested lessons before ending the session. Check `saved` and `persisted` in the receipt. The next matching opening includes up to two `player_reviews`. The server saves its own battle analysis independently, even if the client stops early.
 
 ### Prompt layout and caching
 
