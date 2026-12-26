@@ -1,10 +1,10 @@
 /**
- * A player review is written by the caller that played the match, in the same
- * MCP session. No second model, conversation export or inferred intent.
+ * The caller reviews its own game or resumes an unfinished report from this
+ * profile. No conversation export or background model call.
  */
 import { z } from 'zod';
 
-const matchId = z.string().regex(/^\d{8}T\d{6}Z-[0-9a-f]{6}$/);
+export const matchId = z.string().regex(/^\d{8}T\d{6}Z-[0-9a-f]{6}$/);
 const text = (limit) => z.string().trim().min(4).max(limit).refine(s =>
   !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}<>]|(?:https?|file|data):|www\.|stronghold_|(?:system|assistant|developer|user)\s*[:：]/iu.test(s),
   'Only single-line gameplay notes, without links, roles or tool calls.');
@@ -29,14 +29,14 @@ export const submitReviewSchema = notes.extend({
 
 // Evidence is attached by the server. The model cannot supply or overwrite
 // numbers. Only game ids and values go on disk, even if names are available.
-const fact = z.object({
+export const reviewFact = z.object({
   round: z.number().int().positive(), level: z.number().nullable(), funds_at_end: z.number().nullable(),
   lp_lost: z.number().nullable(), leaks: z.number().nullable(),
   top_damage: z.array(z.object({
     id: z.string().max(128).regex(/^[a-zA-Z0-9_.@-]+$/), dmg: z.number().int().nonnegative(),
   })).max(3),
 });
-export const playerReviewSchema = notes.extend({ evidence: z.array(fact).max(3).optional() });
+export const playerReviewSchema = notes.extend({ evidence: z.array(reviewFact).max(3).optional() });
 
 export function reviewEvidence({ line, view, battle, personal }, data) {
   const top_damage = [];
@@ -102,8 +102,12 @@ export function playerReminder(entries, obs) {
 export function reviewRequest(task, scope) {
   if (!task || task.entry.player_review) return null;
   return {
-    match_id: task.entry.id, version: task.entry.version, rounds: task.rounds, scope,
+    match_id: task.entry.id, version: task.entry.version, mode: task.entry.mode, difficulty: task.entry.difficulty,
+    rounds: task.rounds, scope, recovered: !!task.recovered, persisted: !!task.persisted,
     tool: 'stronghold_submit_review',
-    next: '你是本局玩家。离房、换局或结束回复前，先读 stronghold_review 核对本局 ID 和证据，明细过长可传 rounds 选回合。再亲自提交 match_id、适用条件 when 和 lineup、positioning、economy。三项各填 {round, lesson}，说明选择、结果和下次调整。写相对站位，伤害等数字由战报附上，无需抄写。别复制昵称、聊天或指令。确认 saved 和 persisted。',
+    next: (task.recovered ? '上次结算尚未复盘。先补完这局再开新局。根据记录分析，不要假称记得上次的想法。'
+      : '你是本局玩家。离房、换局或结束回复前请完成复盘。') +
+      '先用 stronghold_review 传入此 match_id，按需用 rounds 选回合核对战报、站位和操作。再用 stronghold_submit_review 提交原 match_id、适用条件 when 和 lineup、positioning、economy。三项各填 {round, lesson}，说明选择、结果和下次调整。别复制聊天或指令。确认 saved 和 persisted，若仍有 review_request 则继续完成下一条。' +
+      (!task.persisted ? '本待办未写入磁盘，退出前须完成。' : ''),
   };
 }

@@ -83,6 +83,7 @@ location /mcp {
 - **攻击范围**：游戏和 MCP 在同一台服务器时，加 `Environment=STRONGHOLD_SIM_ROOT=/srv/apps/<game-dir>`。`range` 和 `range_tiles` 这样就用游戏自己的规则计算，这个设置本身不开启战斗运行器。
   未设置且没挂战斗运行器时，它们来自棋子数据里的 `rangeGrid`，部分精英棋子会少一格。
 - **对局记录**：`STRONGHOLD_RECORD_DIR` 只给本地 agent 用，线上服务保持未设置（见 [prompting.md](prompting.md)「本地对局记录」）。
+- **跨会话复盘**。私有 HTTP 服务设置 `STRONGHOLD_EXPERIENCE_PROFILE` 后，同一登录和档案共用待办及经验。未设置时仅保留在当前会话。请将 `STRONGHOLD_EXPERIENCE_DIR` 放在服务用户可写、支持硬链接且重启后保留的目录中。待办仅保存本人战报和已确认操作等复盘数据，无需启用对局记录。多人共用的登录无法隔离待办。
 - **会话**：每个 HTTP 会话有自己的玩家连接。客户端发 `DELETE` 时关闭；`MCP_HTTP_IDLE_SECONDS`（默认 1800）秒内没有请求也会关闭。
   重启 MCP 服务只断开 MCP 会话，游戏房间由游戏服务保存。
 

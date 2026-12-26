@@ -89,7 +89,9 @@ python3 -m unittest discover -s python/tests -t python
 `STRONGHOLD_MCP_TOOLS=full` adds one convenience tool per action.
 `MCP_TRANSPORT=http` serves Streamable HTTP at `/mcp` behind Basic Auth; see [docs/deploy.md](docs/deploy.md).
 
-When a match ends, the playing model receives a `review_request`. Read `stronghold_review` and submit the requested lessons before ending the session. Check `saved` and `persisted` in the receipt. The next matching opening includes up to two `player_reviews`. The server saves its own battle analysis independently, even if the client stops early.
+At settlement, read `stronghold_review` and submit the three lessons in `review_request`. With persistence enabled the player's reports and verified preparation actions survive an interrupted session. The next `stronghold_connect` returns `recovered:true` inside `review_request`. Copy its `match_id` to `stronghold_review` and select rounds for detailed reports. Base the writeback on recorded actions and outcomes. Check `saved`, `persisted` and any next request before entering another match. Reconnecting to a game in progress takes priority. After submission the profile retains the summary, lessons and cited evidence, and discards the temporary detail.
+
+Local stdio profiles persist by default. A private HTTP server must opt in with `STRONGHOLD_EXPERIENCE_PROFILE`. Sessions sharing a login and profile share the pending reports and can complete them. The first successful submission wins.
 
 ### Prompt layout and caching
 

@@ -9,7 +9,7 @@ import { INSTRUCTIONS } from './instructions.js';
 import { registerTools } from './tools.js';
 
 export const SERVER_NAME = 'stronghold-protocol-mcp';
-export const SERVER_VERSION = '0.2.5';
+export const SERVER_VERSION = '0.2.6';
 
 /**
  * @param {import('./game-client.js').StrongholdClient} client

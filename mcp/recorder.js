@@ -19,9 +19,10 @@ import { appendFileSync, mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { bandDecision } from './choices.js';
-import { HISTORY_LIMIT, openExperience } from './experience.js';
+import { HISTORY_LIMIT, newestFirst, openExperience } from './experience.js';
 import { debrief, recall, reflect } from './reflection.js';
 import { activeReviews, displayReview, playerReminder, playerReviews, reviewEvidence, reviewRequest } from './player-review.js';
+import { capturePending } from './pending-log.js';
 import { reviewedRounds } from './review.js';
 export { roundLoss } from './review.js';
 import { BASE_VERSION, roomModeId, selectedVersion, versionInfo } from './version.js';
@@ -159,6 +160,57 @@ function battleLine(battle) {
   };
 }
 
+function locate(own, uid) {
+  if (!Number.isInteger(uid)) return {};
+  for (const area of ['board', 'hand', 'temp']) {
+    for (const [idx, p] of list(own[area]).entries()) {
+      if (!p) continue;
+      if (p.uid === uid) return { piece: p, place: area === 'board'
+        ? { area, row: p.row, col: p.col, dir: p.dir } : { area, idx } };
+      const item = list(p.items).find(i => i?.uid === uid);
+      if (item) return { piece: item, holder: p };
+    }
+  }
+  return {};
+}
+
+// Pick values from the observed states. A command target, a card description
+// or a caller's free-form request object must never end up in the archive.
+function verifiedOperation({ action: { type, fields }, before, after, verified }) {
+  const op = { action: type.slice(2), before: before.funds, after: after.funds };
+  if (type === 'g.buy') {
+    op.id = before.shop.slots[fields.slot]?.id;
+    op.idx = fields.slot;
+  } else if (type === 'g.levelUp') op.level = after.shop.level;
+  else if (type === 'g.freeze') op.frozen = !!after.shop.frozen;
+  else if (type === 'g.reward') {
+    op.idx = fields.idx;
+    op.id = before.shop?.rewardOffer?.slots?.[fields.idx]?.id;
+  } else if (type === 'g.command') op.id = before.command?.effectId;
+  else if (type === 'g.commandChoice' || type === 'g.choice') {
+    op.idx = fields.idx;
+    op.id = type === 'g.commandChoice' ? before.commandDraft?.cards?.[fields.idx]?.effectId
+      : before.personalChoice?.cards?.[fields.idx]?.id;
+  } else if (['g.move', 'g.sell', 'g.art', 'g.equip', 'g.unequip', 'g.destroy'].includes(type)) {
+    const { piece, place, holder } = locate(before, fields.itemUid ?? fields.uid);
+    if (!piece) return null;
+    op.id = piece.id;
+    op.uid = piece.uid;
+    if (type === 'g.move') {
+      op.from = place;
+      op.to_uid = verified?.uid ?? piece.uid;
+      op.to = locate(after, op.to_uid).place;
+    } else if (type === 'g.equip' || type === 'g.unequip') {
+      const target = type === 'g.equip' ? locate(before, fields.targetUid).piece : holder;
+      if (target) { op.target = target.id; op.target_uid = target.uid; }
+    } else if (type === 'g.art') {
+      const placed = list(after.board).find(p => p.row === fields.row && p.col === fields.col);
+      if (placed) op.to = { area: 'board', row: placed.row, col: placed.col, dir: placed.dir };
+    }
+  } else if (type !== 'g.refresh') return null;
+  return op;
+}
+
 function resultLine(client, raw) {
   return {
     type: 'result',
@@ -210,7 +262,8 @@ function rememberResult(client, result, settledAt, data = {}) {
   const me = result.players.find(p => p.me);
   if (!me || me.left || me.bot || me.takeover || match.test || result.test || match.train
     || !match.mode || !match.content || match.vanilla === false || !me.band) return;
-  const rounds = reviewedRounds(client.matchLog, data, me).filter(({ line }) => line.alive && Number.isInteger(line.round));
+  const allRounds = reviewedRounds(client.matchLog, data, me);
+  const rounds = allRounds.filter(({ line }) => line.alive && Number.isInteger(line.round));
   if (!rounds.length) return;
   let loss = null;
   for (const { line: r, view, battle } of rounds) {
@@ -243,13 +296,27 @@ function rememberResult(client, result, settledAt, data = {}) {
   history.entries.unshift(entry);
   history.entries.length = Math.min(history.entries.length, HISTORY_LIMIT);
   client.versionHistory.set(version, history);
-  client.experience.save?.(entry);
-  // A task is a live reference, not an authorization restored from disk. Even
-  // if the rule-based analysis failed, the player can review their own turns.
+  // Persist the report in the settlement callback, before m.result can wake
+  // a caller. A session can vanish without closing its room or transport.
   const played = rounds.filter(r => r.line.prep && !r.line.autoplay && r.line.round > 0);
-  if (played.length) {
-    const evidence = new Map(played.map(r => [r.line.round, reviewEvidence(r, data)]));
-    client.matchLog.reviewTask = { entry, rounds: [...evidence.keys()], evidence };
+  if (!played.length) {
+    client.experience.save?.(entry);
+    return;
+  }
+  const evidence = new Map(played.map(r => [r.line.round, reviewEvidence(r, data)]));
+  const task = client.matchLog.reviewTask = { entry, rounds: [...evidence.keys()], evidence, persisted: false };
+  const item = { task, log: client.matchLog };
+  client.unfinished.set(entry.id, item);
+  if (client.experience.save) {
+    item.retry = () => {
+      try {
+        task.persisted = client.experience.save(entry, capturePending(item.log, allRounds, result, me, data));
+        if (task.persisted) delete item.retry;
+      } catch {
+        client.experience.status.write_error = 'CAPTURE_FAILED';
+      }
+    };
+    item.retry();
   }
 }
 
@@ -259,10 +326,11 @@ function entriesFor(client, version) {
   const rows = new Map();
   for (const row of client.experience?.read?.(version) ?? []) rows.set(row.id, row);
   if (client.historyPlayer === client.playerId) {
-    for (const row of client.versionHistory?.get(version)?.entries ?? []) rows.set(row.id, row);
+    for (const row of client.versionHistory?.get(version)?.entries ?? []) {
+      if (!rows.get(row.id)?.player_review) rows.set(row.id, row);
+    }
   }
-  return [...rows.values()].sort((a, b) => b.settled_at - a.settled_at || b.id.localeCompare(a.id))
-    .slice(0, HISTORY_LIMIT);
+  return [...rows.values()].sort(newestFirst).slice(0, HISTORY_LIMIT);
 }
 
 function roomContext(client) {
@@ -279,24 +347,93 @@ function comparableEntries(client, match) {
   return entriesFor(client, target.version).filter(entry => comparable(entry, target));
 }
 
-function currentReviewTask(client) {
-  const log = client.matchLog;
-  const task = log?.reviewTask;
-  if (!task || !log.active || !client.playerId || client.historyPlayer !== client.playerId
-    || client.versionHistory.get(task.entry.version)?.latest !== log) return null;
+export function awaitingSettlement(client) {
   const pub = client.last['m.public'];
-  if (pub?.matchId && log.serverId && pub.matchId !== log.serverId) return null;
-  return task;
+  const result = client.last['m.result'];
+  return client.connected && pub?.phase === 'RESULT' && (!result || (result.matchId && pub.matchId && result.matchId !== pub.matchId));
+}
+
+function currentReviewTask(client, beforeGame = false) {
+  if (!client.connected || !client.experience) return null;
+  if (awaitingSettlement(client)) return null;
+  const pub = client.last['m.public'];
+  const inMatch = client.last['room.state']?.inMatch && !IDLE_PHASES.has(pub?.phase);
+  const current = client.matchLog;
+  const own = current?.active && current.reviewTask && (!pub?.matchId || current.serverId === pub.matchId);
+  // A reconnected player must be free to finish the match already in progress.
+  // Never redirect its wait_event or review to an older match.
+  if (!beforeGame && inMatch && !own) return null;
+  const local = client.unfinished;
+  function pending(item) {
+    const { task, log } = item;
+    item.retry?.();
+    if (task.persisted && (!own || current !== log)) {
+      // The seat changed. Read the same restricted projection as a fresh
+      // connection rather than forwarding the old player's full live log.
+      local.delete(task.entry.id);
+      return null;
+    }
+    const completed = task.persisted && client.experience.completed(task.entry);
+    if (completed) {
+      task.entry.player_review = completed;
+      local.delete(task.entry.id);
+      client.reminderSource = null;
+      return null;
+    }
+    return { ...task, log, recovered: log !== current || !own };
+  }
+  if (own && local.has(current.id)) {
+    const live = pending(local.get(current.id));
+    if (live) return live;
+  }
+  for (const item of local.values()) {
+    const remaining = pending(item);
+    if (remaining) return remaining;
+  }
+  return client.experience.resume?.() ?? null;
 }
 
 export function pendingReview(client) {
   return reviewRequest(currentReviewTask(client), client.experience?.status.scope);
 }
 
+export function requireReviewed(client, type, fields) {
+  if (!['room.create', 'room.join', 'room.start', 'room.aiRequest'].includes(type)
+    && !(type === 'room.ready' && fields.ready)) return;
+  if (awaitingSettlement(client)) {
+    throw Object.assign(new Error('结算尚未到达，请先等待 m.result。'), { serverCode: 'REVIEW_WAIT', hint: { sent: false } });
+  }
+  const task = currentReviewTask(client, true);
+  if (task) {
+    throw Object.assign(new Error('上局尚未复盘。请先读取战报并提交心得，保存成功后再开新局。'), {
+      serverCode: 'REVIEW_REQUIRED',
+      hint: { sent: false, review_request: reviewRequest(task, client.experience.status.scope) },
+    });
+  }
+  if (client.experience?.status.pending_error) {
+    throw Object.assign(new Error('无法读取待复盘记录，请检查经验目录后重新连接。'), {
+      serverCode: 'REVIEW_UNAVAILABLE', hint: { sent: false, experience: client.experience.status },
+    });
+  }
+}
+
 export function submitReview(client, { match_id, ...review }) {
   const task = currentReviewTask(client);
-  const entry = task?.entry;
-  if (!entry || entry.id !== match_id) throw new Error('只能提交本玩家会话刚结算的对局。请核对 review_request.match_id。');
+  let entry = task?.entry;
+  // Retry after losing the receipt or after another session saved first.
+  // An already completed match can be acknowledged, never edited.
+  if (entry?.id !== match_id) {
+    const previous = client.lastSubmitted?.id === match_id ? client.lastSubmitted
+      : client.matchLog?.reviewTask?.entry.id === match_id ? client.matchLog.reviewTask.entry : null;
+    entry = previous?.player_review ? previous : null;
+    if (!entry && client.connected) {
+      for (const version of client.experience.versions?.() ?? []) {
+        entry = client.experience.read(version).find(r => r.id === match_id && r.player_review);
+        if (entry) break;
+      }
+    }
+    if (!entry) throw new Error('只能提交当前待复盘的对局。请核对 review_request.match_id。');
+  }
   const { version, mode, difficulty } = entry;
   const duplicate = !!entry.player_review;
   const { evidence: previousEvidence, ...previous } = entry.player_review ?? {};
@@ -305,7 +442,7 @@ export function submitReview(client, { match_id, ...review }) {
   }
   const cited = new Set();
   for (const topic of ['lineup', 'positioning', 'economy']) {
-    if (!task.rounds.includes(review[topic].round)) {
+    if (!duplicate && !task.rounds.includes(review[topic].round)) {
       throw new Error(topic + ' 的证据须来自本人操作的回合，可选 ' + task.rounds.join('、'));
     }
     cited.add(review[topic].round);
@@ -318,17 +455,28 @@ export function submitReview(client, { match_id, ...review }) {
   }
   const { status, save } = client.experience;
   const receipt = { match_id, version, mode, difficulty, scope: status.scope };
-  const evidence = previousEvidence ?? [...cited].sort((a, b) => a - b).map(number => task.evidence.get(number));
+  const evidence = duplicate ? previousEvidence : [...cited].sort((a, b) => a - b).map(number => task.evidence.get(number));
   if (!duplicate) {
     const annotated = { ...review, evidence };
-    if (save && !save({ ...entry, player_review: annotated })) {
-      // Transient failures are retryable. A settlement that has aged out
-      // cannot go back into the history or be assigned to a newer match.
-      const retryable = status.write_error !== 'OUTSIDE_HISTORY';
-      if (!retryable) delete client.matchLog.reviewTask;
-      return { ...receipt, saved: false, persisted: false, retryable, error: status.write_error };
+    const reviewed_at = Math.max(Date.now(), entry.settled_at);
+    if (save && !save({ ...entry, reviewed_at, player_review: annotated })) {
+      if (status.write_error === 'EEXIST') {
+        const committed = client.experience.completed(entry);
+        if (committed) {
+          status.write_error = null;
+          entry.player_review = committed;
+          client.unfinished.delete(match_id);
+          client.lastSubmitted = entry;
+          client.reminderSource = null;
+          return submitReview(client, { match_id, ...review });
+        }
+      }
+      return { ...receipt, saved: false, persisted: false, retryable: true, error: status.write_error };
     }
     entry.player_review = annotated;
+    entry.reviewed_at = reviewed_at;
+    client.lastSubmitted = entry;
+    client.unfinished.delete(match_id);
     client.reminderSource = null;
   }
   return { ...receipt, saved: true, persisted: !!save, duplicate, evidence,
@@ -415,6 +563,12 @@ export function historyByVersion(client, requested, names = null) {
 }
 
 export function reviewTarget(client, requested) {
+  const pending = currentReviewTask(client);
+  if (pending && (!requested || requested === pending.entry.version)) {
+    const { log, entry } = pending;
+    return { log, match: log.lines[0], version: entry.version, version_label: entry.version_label,
+      scope: pending.recovered ? 'recovered' : 'current', pending };
+  }
   const room = roomContext(client);
   const last = client.historyPlayer === client.playerId ? client.matchLog : null;
   const version = requested ?? room?.version ?? last?.lines[0]?.version ?? selectedVersion(client).id;
@@ -461,8 +615,12 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
   let settled = null;
   let matchId = null;
   client.versionHistory = new Map();
+  client.unfinished = new Map();
   client.historyPlayer = client.playerId;
   client.experience = openExperience(client, env);
+  client.on('socket.close', () => {
+    for (const item of client.unfinished.values()) item.retry?.();
+  });
   // Keep one reference to the active rules. Never fetch anything on the
   // settlement path, which must finish before the wait_event response.
   let rules = null;
@@ -494,14 +652,20 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
     client.matchLog.lines.push(record);
     if (!status) return;
     // Memory holds the line whatever the disk does; lines that could not be written wait for the next attempt.
-    current.unwritten.push(record);
-    mkdirSync(dir, { recursive: true });
-    while (current.unwritten.length) {
-      appendFileSync(current.file, `${JSON.stringify(current.unwritten[0])}\n`);
-      current.unwritten.shift();
-      status.records += 1;
+    try {
+      current.unwritten.push(record);
+      mkdirSync(dir, { recursive: true });
+      while (current.unwritten.length) {
+        appendFileSync(current.file, `${JSON.stringify(current.unwritten[0])}\n`);
+        current.unwritten.shift();
+        status.records += 1;
+      }
+      status.error = null;
+    } catch (error) {
+      // The optional JSONL export must never interrupt the in-memory log
+      // or prevent the separate settlement record from being committed.
+      status.error = error?.code ?? 'RECORD_FAILED';
     }
-    status.error = null;
   }
 
   function open(frame) {
@@ -590,18 +754,13 @@ export function attachRecorder(client, { env = process.env, now = Date.now } = {
 
   // Only game facts, from verified changes on this seat. Do not copy request
   // fields, descriptions or anyone else's protocol messages into the log.
-  client.on('prep.verified', guarded(({ action, pub, before, after }) => {
+  client.on('prep.verified', guarded(event => {
+    const { pub, before, after } = event;
     if (!prep || pub.matchId !== prep.pub.matchId || pub.round !== prep.pub.round
       || before.playerId !== client.playerId || after.playerId !== client.playerId) return;
-    const { type, fields } = action;
-    if (!['g.buy', 'g.sell', 'g.levelUp', 'g.refresh', 'g.freeze'].includes(type)) return;
-    if (prep.operations.length >= 64) { prep.truncated = true; return; }
-    const op = { action: type.slice(2), before: before.funds, after: after.funds };
-    const piece = type === 'g.buy' ? before.shop.slots[fields.slot] : type === 'g.sell'
-      ? [...list(before.board), ...list(before.hand), ...list(before.temp)].find(p => p?.uid === fields.uid) : null;
-    if (piece?.id) op.id = piece.id;
-    if (type === 'g.levelUp') op.level = after.shop.level;
-    if (type === 'g.freeze') op.frozen = !!after.shop.frozen;
+    const op = verifiedOperation(event);
+    if (!op) return;
+    if (prep.operations.length >= 128) { prep.truncated = true; return; }
     prep.operations.push(op);
   }));
 

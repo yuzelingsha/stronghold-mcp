@@ -7,6 +7,7 @@
  */
 
 import { fundsAfterPrep } from './funds.js';
+import { field } from './observation.js';
 
 /**
  * The built-in AI, measured with the real engine: mean of the alive seats at the start of each fight, co-op ABYSS with 3
@@ -58,8 +59,30 @@ export function wearableItems(pieces, data) {
   });
 }
 
+function unitName(unit, line, data) {
+  if (unit.name) return unit.name;
+  if (unit.substitute || !Number.isInteger(unit.uid)) return null;
+  const piece = line.board.find(p => p.uid === unit.uid);
+  return piece ? data.chess?.[piece.id]?.name ?? data.tokens?.[piece.id]?.name ?? piece.id : null;
+}
+
+function detailedReport(battle, line, data) {
+  const { kind, reason, time, killed, total, report } = battle;
+  const view = { kind, reason, time, killed, total, available: !!report };
+  if (!report) return view;
+  const named = u => ({ ...u, name: unitName(u, line, data) });
+  return { ...view, incomplete: !!report.incomplete, perfect: report.perfect,
+    leaks: report.leaks, field_lp_cost: report.field_lp_cost,
+    leaked: Object.entries(report.leaked_by_enemy ?? {}).map(([id, count]) => ({ name: data.enemies?.[id]?.name ?? id, count })),
+    layer_gains: Object.entries(report.layer_gains ?? {}).map(([id, layers]) => ({ name: data.bonds?.[id]?.name ?? id, layers })),
+    units: list(report.units).map(named),
+    ...(kind === 'normal' ? { damage_types: report.damage_types, casualties: list(report.casualties).map(named) } : {}),
+  };
+}
+
 function roundView(line, battle, data, match) {
-  const rule = fundsAfterPrep(data, line.band, line.command_effect, match.vanilla);
+  const rule = line.funds_rule && line.funds_rule !== 'unknown' ? line.funds_rule
+    : fundsAfterPrep(data, line.band, line.command_effect, match.vanilla);
   const chessName = (id) => data.chess?.[id]?.name ?? id;
   const itemName = (id) => data.items?.[id]?.name ?? id;
   const bondName = (id) => data.bonds?.[id]?.name ?? id;
@@ -86,29 +109,32 @@ function roundView(line, battle, data, match) {
     deploy_cap: orNull(line.deploy_cap),
     elites: board.filter((piece) => piece.golden || data.chess?.[piece.id]?.isGolden).length,
     items_on_board: board.reduce((sum, piece) => sum + list(piece.items).length, 0),
-    items_in_hand: line.prep && data.items ? wearableItems([...line.prep.hand, ...line.prep.temp], data).length : null,
+    items_in_hand: line.held_items ?? (line.prep && data.items ? wearableItems([...line.prep.hand, ...line.prep.temp], data).length : null),
     lineup: board.map((piece) => chessName(piece.id)),
     formation: list(line.board).filter(p => ['chess', 'token'].includes(p.kind)).map(p => ({
       ...(p.kind === 'token' ? { token: true, name: data.tokens?.[p.id]?.name ?? p.id } : { name: chessName(p.id) }),
-      row: orNull(p.row), col: orNull(p.col), dir: orNull(p.dir),
+      uid: orNull(p.uid), row: orNull(p.row), col: orNull(p.col), dir: orNull(p.dir),
       ...(p.golden || data.chess?.[p.id]?.isGolden ? { elite: true } : {}),
       ...(p.items?.length ? { items: p.items.map(itemName) } : {}) })),
     ...(line.prep ? {
       enemies: line.prep.enemies.map(id => data.enemies?.[id]?.name ?? id),
-      operations: list(line.prep.operations).map(({ id, ...op }) =>
-        id ? { ...op, name: data.chess?.[id]?.name ?? itemName(id) } : op),
+      operations: list(line.prep.operations).map(({ id, target, ...op }) => ({
+        ...op, ...(id ? { name: data.chess?.[id]?.name ?? data.tokens?.[id]?.name ?? itemName(id) } : {}),
+        ...(target ? { target: chessName(target) } : {}),
+      })),
       ...(line.prep.operations_truncated ? { operations_truncated: true } : {}),
     } : {}),
     active_bonds: bonds.filter((b) => b.active).sort((a, b) => (b.layers ?? 0) - (a.layers ?? 0))
       .map((b) => ({ bond: bondName(b.id), count: b.count, tier: b.tier, layers: b.layers })),
     idle_bonds: bonds.filter((b) => !b.active && !b.off && b.layers > 0)
-      .map((b) => ({ bond: bondName(b.id), count: b.count, needs: orNull(list(data.bonds?.[b.id]?.thresholds)[0]), layers: b.layers })),
+      .map((b) => ({ bond: bondName(b.id), count: b.count, needs: b.threshold ?? orNull(list(data.bonds?.[b.id]?.thresholds)[0]), layers: b.layers })),
     killed: orNull(battle?.killed),
     total: orNull(battle?.total),
     leaks: orNull(report.leaks),
     leaked,
-    top_damage: list(report.units).slice(0, TOP_UNITS).map((unit) => ({ name: orNull(unit.name), dmg: orNull(unit.dmg) })),
-    casualties: list(report.casualties).length,
+    top_damage: list(report.units).slice(0, TOP_UNITS).map(unit => ({ name: unitName(unit, line, data), dmg: orNull(unit.dmg) })),
+    casualties: report.casualties?.length ?? null,
+    ...(report.field_lp_cost != null ? { field_lp_cost: report.field_lp_cost } : {}),
   };
 }
 
@@ -192,18 +218,25 @@ function findingsOf(rounds, comparable) {
  * @param {{ id: string, lines: object[] }|null|undefined} log  `client.matchLog`
  * @param {Record<string, object>} [data]  gamedata.js `loadGameData()`; missing files leave ids in place of names
  */
-export function reviewMatch(log, data = {}) {
+export function reviewMatch(log, data = {}, { reports = false } = {}) {
   const lines = list(log?.lines);
   if (!lines.length) return { available: false, reason: '本会话还没有对局记录：第一场作战开始后才有数据' };
   const match = lines.find((line) => line.type === 'match') ?? {};
   const result = lines.find((line) => line.type === 'result') ?? null;
   const me = list(result?.players).find((player) => player.me) ?? null;
 
-  const rounds = reviewedRounds(log, data, me).map(({ view }) => view);
+  const rounds = reviewedRounds(log, data, me).map(({ view, line }) => {
+    if (reports) {
+      view.reports = lines.filter(b => b.type === 'battle' && b.round === line.round).map(b => detailedReport(b, line, data));
+      if (line.prep) view.bench = [...line.prep.hand, ...line.prep.temp].map(p =>
+        data.chess?.[p.id]?.name ?? data.items?.[p.id]?.name ?? data.tokens?.[p.id]?.name ?? p.id);
+    }
+    return view;
+  });
   const comparable = !!data.config && !data.config.version && match.vanilla !== false && match.difficulty === 'ABYSS';
 
   const seats = list(result?.players).map((player) => seatView(player, data)).sort((a, b) => Number(b.me) - Number(a.me));
-  const teamBoss = seats.reduce((sum, seat) => sum + seat.boss_damage, 0);
+  const teamBoss = result?.team_boss_damage ?? seats.reduce((sum, seat) => sum + seat.boss_damage, 0);
   const myBoss = seats.find((seat) => seat.me)?.boss_damage ?? null;
   const worst = rounds.filter((r) => r.phase === 'COMBAT' && r.lp_lost > 0)
     .sort((a, b) => b.lp_lost - a.lp_lost).slice(0, TURNING_POINTS);
@@ -236,7 +269,9 @@ export function reviewMatch(log, data = {}) {
       boss_damage_share: teamBoss > 0 && myBoss != null ? Number((myBoss / teamBoss).toFixed(3)) : null,
     },
     findings: findingsOf(rounds, comparable),
-    operations_note: '只列观察到变化的买卖、升本、刷新和锁店。未等回执或未确认的动作不列，空列表不能证明没有操作。',
+    operations_note: '只列已确认的休整操作，含买卖、升本、刷新、锁店、移动、装备、领奖和选择。未确认的动作不列。用 rounds 选择回合可读 reports 和整备区。最终攻势的 field_lp_cost 是该战场消耗的团队生命，leaks 是个人计数漏怪。',
+    ground_lanes: log.lanes?.length ? log.lanes : field(data, match.stage).lanes.map(l => l.tiles),
+    coordinates: '路线按入口至出口排列，每格为 [row,col]。向上行号增加，向右列号增加。用 uid 对应站位、操作和个人战报。',
     turning_points: worst.map(({ round, lp_lost, leaked, lineup, top_damage }) => ({ round, lp_lost, leaked, lineup, top_damage })),
     rounds,
     seats,

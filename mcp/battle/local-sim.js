@@ -199,6 +199,9 @@ export function attachLocalBattleClient(client, getSim, options = {}) {
   function finish(spec, entry, extra = {}) {
     const rawResult = entry.battle.result();
     const report = entry.reportCollector?.finish(rawResult) ?? null;
+    if (report && ['boss', 'hidden'].includes(entry.spec.kind) && Number.isFinite(entry.meter?.lp)) {
+      report.field_lp_cost = entry.meter.lp;
+    }
     // The simulation's raw result does not carry the round; the battle spec does.
     if (report && report.round == null) report.round = entry.spec.round ?? null;
     const result = spec.compactResult(rawResult);

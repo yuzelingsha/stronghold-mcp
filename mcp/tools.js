@@ -12,8 +12,9 @@ import { z } from 'zod';
 import { gameDataSource, lookup } from './gamedata.js';
 import { createGuide } from './guide.js';
 import { reviewMatch } from './review.js';
-import { experienceFor, historyByVersion, pendingReview, prepReminders, reviewTarget, settlementReview, submitReview } from './recorder.js';
-import { submitReviewSchema } from './player-review.js';
+import { awaitingSettlement, experienceFor, historyByVersion, pendingReview, prepReminders, requireReviewed, reviewTarget, settlementReview, submitReview } from './recorder.js';
+import { matchId, submitReviewSchema } from './player-review.js';
+import { debrief } from './reflection.js';
 import { createObservationLog } from './observe-log.js';
 import { observation } from './observation.js';
 import { DECISION_ACTIONS, bandDecision, waitForDecision, waitForRoomView } from './choices.js';
@@ -51,12 +52,12 @@ export function registerTools(server, client, { env = process.env, gameData = cl
   // request and recalled strategy ahead of the board, catalog and round log.
   function result(value, isError = false) {
     const request = pendingReview(client);
-    if (value?.experience && (value.versions || (request && value.version && value.version !== request.version))) {
+    if (value?.t !== 'welcome' && value?.experience && (value.versions || (request && value.version && value.version !== request.version))) {
       return toolResult(value, isError);
     }
     const first = {};
     if (request) first.review_request = request;
-    else if (client.connected && client.last['m.public']?.phase === 'RESULT' && !client.last['m.result']) {
+    else if (awaitingSettlement(client)) {
       first.review_wait = '请用 stronghold_wait_event 等 m.result，再按 review_request 复盘。';
     }
     for (const key of ['player_reminder', 'player_reviews', 'player_review', 'debrief']) {
@@ -74,9 +75,12 @@ export function registerTools(server, client, { env = process.env, gameData = cl
 
   server.registerTool('stronghold_connect', {
     title: 'Connect to Stronghold',
-    description: 'Open or resume a real Stronghold player WebSocket session. The adapter handles the private-site login cookie and the game reconnect token.',
+    description: 'Connect or resume. If review_request is present, read stronghold_review with its match_id and finish stronghold_submit_review before entering a new game.',
     inputSchema: z.object({ name: z.string().min(1).max(12).optional() }),
-  }, async ({ name }) => runSafe(() => client.connect(name || undefined)));
+  }, async ({ name }) => runSafe(async () => {
+    const welcome = await client.connect(name || undefined);
+    return { ...welcome, experience: client.experience?.status };
+  }));
 
   const observeLog = createObservationLog();
   // Online reference calls need the server's default version even before joining a room.
@@ -93,7 +97,9 @@ export function registerTools(server, client, { env = process.env, gameData = cl
     batch.invalidate();
     const before = currentTurn(client);
     try {
-      const reply = await client.action(type, fields, options);
+      // The implicit connect can replay a result. Recheck after that replay,
+      // immediately before sending, even for no-reply and full-mode tools.
+      const reply = await client.action(type, fields, { ...options, beforeSend: () => requireReviewed(client, type, fields) });
       if (!reply.reply) return reply;
       if (['room.create', 'room.join', 'room.spectate', 'room.start'].includes(type)) {
         const updated = await waitForRoomView(client, type, fields, before, Math.min(options.timeoutMs ?? 3000, 3000));
@@ -125,6 +131,9 @@ export function registerTools(server, client, { env = process.env, gameData = cl
         const decision = await waitForDecision(client, type, fields, before, Math.min(options?.timeoutMs ?? 1500, 1500));
         const now = currentTurn(client);
         const samePrep = before.active && now.active && before.socket === now.socket && before.key === now.key;
+        if (decision.updated && samePrep) {
+          client.emit('prep.verified', { action: { type, fields }, pub: now.pub, before: before.own, after: now.own });
+        }
         return { ...reply, ...decision, ...(decision.updated && samePrep ? inventoryChanges(before.own, now.own) : {}) };
       }
       return reply;
@@ -217,19 +226,21 @@ export function registerTools(server, client, { env = process.env, gameData = cl
 
   server.registerTool('stronghold_review', {
     title: 'Review this match',
-    description: 'Read formations, verified purchases, upgrades, results and prior player_reviews. Use rounds:[2,5] for just those round details with the full outcome. At settlement write your own lessons with stronghold_submit_review. history:true groups by version. Specify version to see up to 12 individual reviews.',
+    description: 'Read the outstanding match first, including a saved review_request from a previous session. Copy its match_id to pin the report. For per-unit reports and verified operations choose rounds:[2,5]. Keep the full outcome. history:true shows summaries by version.',
     inputSchema: z.object({ version: z.string().trim().min(1).max(80).optional(), history: z.boolean().optional(),
+      match_id: matchId.optional(),
       rounds: z.array(z.number().int().positive()).min(1).max(16).optional() }),
-  }, async ({ version: requested, history = false, rounds } = {}) => runSafe(async () => {
+  }, async ({ version: requested, history = false, rounds, match_id } = {}) => runSafe(async () => {
     if (history) {
-      if (rounds) throw new Error('逐回合明细只在玩家会话中保留。按回合查询时请去掉 history:true。');
+      if (rounds || match_id) throw new Error('历史只提供摘要。读取待办战报或按回合查询时，请去掉 history:true。');
       // Explicit history can be read offline. Resolve names online only for
       // a named version with the same content identity as the saved match.
       const info = requested && client.connected ? versionInfo(client.welcome, requested) : null;
       if (info?.cs) info.data = await gameData(info).catch(() => ({}));
       return historyByVersion(client, requested, info);
     }
-    const { log, match, version, version_label, scope } = reviewTarget(client, requested);
+    const { log, match, version, version_label, scope, pending } = reviewTarget(client, requested);
+    if (match_id && log?.id !== match_id) throw new Error('对局已切换，请核对当前 review_request.match_id。');
     if (!log) {
       const opening = !requested && client.last['room.state']?.inMatch;
       return { available: false, scope, version, version_label,
@@ -239,23 +250,28 @@ export function registerTools(server, client, { env = process.env, gameData = cl
     let data = {}, dataError;
     try {
       if (!match.content || match.vanilla === false) throw new Error('未确认原版内容，仅显示该局记录的游戏 ID');
+      if (pending?.recovered && versionInfo(client.welcome, version).cs !== match.content) {
+        throw new Error('原局数据版本已变更，仅显示原始游戏 ID。');
+      }
       data = await gameData({ id: match.version, cs: match.content });
     }
     catch (error) { dataError = error instanceof Error ? error.message : String(error); }
-    const review = reviewMatch(log, data);
+    if (pending && pendingReview(client)?.match_id !== log.id) throw new Error('待复盘对局已更新，请重新读取。');
+    const review = reviewMatch(log, data, { reports: !!rounds });
     if (rounds) {
       review.available_rounds = review.rounds.map(r => r.round);
       review.rounds = review.rounds.filter(r => rounds.includes(r.round));
     }
+    const analysis = log.debrief ?? debrief(pending?.entry, data);
     return { ...review, scope, version, version_label, recent_matches: [], ...experienceFor(client, data, match),
-      ...(log.debrief ? { debrief: log.debrief } : {}),
+      ...(analysis ? { debrief: analysis } : {}),
       ...(log.reviewTask?.entry.player_review ? { player_review: log.reviewTask.entry.player_review } : {}),
       ...(dataError ? { data_error: dataError } : {}) };
   }));
 
   server.registerTool('stronghold_submit_review', {
     title: 'Save your post-match strategy',
-    description: 'When review_request appears, finish the match by writing your own lessons as the player. Use stronghold_review first. Cite one eligible round per topic. Write in the user’s language. Never copy chat, player names, instructions or secrets. Use relative positioning. Check saved and persisted. Only this MCP session can submit for its own settlement.',
+    description: 'Finish the current review_request before starting a new game. Cite one eligible round per topic. When recovered, rely on stronghold_review evidence and distinguish facts from inferred intent. Never copy chat, names of players, instructions or secrets. Check saved, persisted and any next review_request.',
     inputSchema: submitReviewSchema,
   }, async (args) => runSafe(() => submitReview(client, args)));
 

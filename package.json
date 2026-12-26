@@ -1,6 +1,6 @@
 {
   "name": "stronghold-mcp",
-  "version": "0.2.5",
+  "version": "0.2.6",
   "description": "MCP server that lets AI agents play Stronghold Protocol like a player, plus a read-only game-server plugin that hands over the battle simulation.",
   "type": "module",
   "license": "MIT",

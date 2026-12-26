@@ -164,7 +164,7 @@ export function waitForChange(client, expected, before, action) {
         if (verified) {
           // One path for individual and batched actions. A sent request or
           // even an ok alone is not evidence of what changed on this turn.
-          client.emit('prep.verified', { action, pub: turn.pub, before, after: turn.own });
+          client.emit('prep.verified', { action, pub: turn.pub, before, after: turn.own, verified });
           return done(verified);
         }
       }

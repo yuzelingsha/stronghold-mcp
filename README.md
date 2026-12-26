@@ -203,7 +203,7 @@ Environment=SP_PLUGIN_SCRIPTS=trusted
 |---|---|
 | `stronghold_observe` | **决策用的局面快照**（见下文 observation），agent 每回合读这个；带 `since` 只返回变化 |
 | `stronghold_review` | 查看自动复盘、历史经验、逐回合局面和结算。`history:true` 按版本分组，`version` 可指定某个上下半 |
-| `stronghold_submit_review` | 由刚打完这局的模型提交阵容、站位和运营心得，附适用条件和回合证据 |
+| `stronghold_submit_review` | 提交本局或上次未完成的阵容、站位和运营心得，附适用条件和回合证据 |
 | `stronghold_lookup` | 按 id 查一条游戏数据：干员、装备、敌人、召唤物、策略，或盟约（含阈值与成员） |
 | `stronghold_guide` | 游戏教程（数字取自本服务器配置）与本局盟约、策略的参考页（见下文） |
 | `stronghold_action` / `stronghold_protocol` | 发任意协议动作 / 列出全部动作与字段 |
@@ -354,18 +354,20 @@ game.guide(topic="bonds")                     # 本局全部盟约的目录
 
 先用 `stronghold_connect` 看服务器提供的 `versions`。创建房间可以省略版本使用大厅默认值，也可以传指定的 `version` 和 `modeId`。加入或切换房间后，MCP 按官方版本清单核对数据和规则边界，再回报资源就绪。玩法插件房仍需单独处理。
 
-结算时，MCP 自动生成战报分析 `debrief`，同时向正在玩的模型返回 `review_request`。玩家模型先读 `stronghold_review`，再调用 `stronghold_submit_review`，解释阵容配合、站位和运营选择各自的效果，以及下一局准备怎样调整。MCP 按原局归档，无需额外的模型密钥。若客户端在提交前结束会话，档案里只有战报和规则分析。
+收到有效结算时，MCP 自动生成战报分析 `debrief`，并给正在玩的模型返回 `review_request`。模型先读 `stronghold_review`，再用 `stronghold_submit_review` 写回阵容、站位和运营心得。MCP 按原局归档，无需额外的模型密钥。
+
+**会话提前结束也能接着复盘。** 开启持久化后，收到结算时就保存本人战报和已确认的休整操作。下次 `stronghold_connect` 会优先给出 `recovered:true` 的待办。将 `match_id` 传给 `stronghold_review`，按需用 `rounds` 展开战报，再提交三项心得。所有待办保存成功后才能建房、加入新局或准备开局。重连进行中的战斗不受影响。提交成功后清除该局的临时明细，保留摘要、心得和引用证据。
 
 开局的 `player_reviews` 最多带回两篇适用的玩家心得。休整时的 `player_reminder` 按分队和回合提示，站位还要匹配地图。新复盘可用 `revises` 修正一篇旧心得，旧稿保留在原局记录里。具体字段见[复盘与写回](docs/prompting.md#结算时自动复盘)。
 
-每个版本保留最近 12 局有效结算。建房、进房和开局时，`lessons` 自动带入同版本、内容、模式和难度下的有效建议，`recent_matches` 提供最近 3 局可比战绩。休整时，`lesson_reminders` 只提醒当前局面相关的经验。后续对局有可比的证据时，MCP 会合并重复经验，撤下已改善的提醒或需要重新评估的成功经验。旧版保存的战绩照常可查。每版最后一场的逐回合记录只留在当前玩家会话。
+每版保留最近 12 局摘要，补交心得按写回时间计入，未完成的复盘另行保留。建房、进房和开局时，`lessons` 自动带入同版本、内容、模式和难度下的建议，`recent_matches` 提供最近 3 局可比战绩。休整时，`lesson_reminders` 只提醒当前局面相关的经验。旧版战绩仍可查，升级前没有保存的逐回合明细无法补回。
 
-本地 stdio 默认持久化，按游戏地址、登录账号和档案区分。HTTP 默认限当前会话，私有服务可用 `STRONGHOLD_EXPERIENCE_PROFILE` 开启。同一 HTTP 登录和档案下的所有会话共用摘要，改昵称不会切换档案。多人需要隔离时使用独立登录的服务实例。经验目录与网页笔记、可选的逐回合记录互相独立。
+本地 stdio 默认持久化，按游戏地址、登录账号和档案区分。HTTP 默认限当前会话，私有服务可用 `STRONGHOLD_EXPERIENCE_PROFILE` 开启。同一 HTTP 登录和档案下的会话共用摘要与待办，改昵称不会切换档案。多人需要隔离时使用独立登录的服务实例。经验目录与网页笔记、可选的逐回合记录互相独立。
 
 | `stronghold_review` 参数 | 返回内容 |
 |---|---|
-| `{}` | 本局复盘及可比经验，房间待机时只匹配当前配置 |
-| `{"rounds":[2,5]}` | 只展开第 2、5 回合，保留全局结算、可查回合编号和同组经验 |
+| `{}` | 优先读取待复盘对局，进行中的比赛仍跟随本局 |
+| `{"rounds":[2,5]}` | 展开第 2、5 回合的战报、操作和整备区，可另带 `match_id` 核对待办 |
 | `{"history":true}` | 按版本查看历史经验、保留局数和最近 3 局战绩 |
 | `{"version":"act3autochess@V3_1"}` | 单独查看第三期上半的复盘。新会话可读 `player_reviews`、`lessons` 及 `recent_matches` |
 | `{"version":"act3autochess@V3_1_1","history":true}` | 单独查看第三期下半的分组经验和最多 12 局复盘摘要 |
@@ -480,7 +482,7 @@ MCP 和 driver 启动时会读仓库根目录的 `.env`；**已经在环境里�
 | `STRONGHOLD_DATA_DIR` | 空 | 本机游戏的 `data/` 目录；不设则从服务器 `/data/` 取 observation 用的数据 |
 | `STRONGHOLD_FIELD_REGION` | `9,12,2,10` | 本座位半场的 `r0,r1,c0,c1`，默认即游戏 `GEO.FIELD` |
 | `STRONGHOLD_RECORD_DIR` | 空 | 每局一个 `.jsonl` 写到这个目录，供赛后复盘（见 [docs/prompting.md](docs/prompting.md)）；空 = 不记录 |
-| `STRONGHOLD_EXPERIENCE_DIR` | 系统状态目录下的 `stronghold-mcp/experience` | 持久化有效结算摘要。依次使用 `XDG_STATE_HOME`、`LOCALAPPDATA` 或 `~/.local/state`。设为 `off` 仅保留当前会话 |
+| `STRONGHOLD_EXPERIENCE_DIR` | 系统状态目录下的 `stronghold-mcp/experience` | 保存结算摘要和待复盘明细。依次使用 `XDG_STATE_HOME`、`LOCALAPPDATA` 或 `~/.local/state`。设为 `off` 仅保留当前会话 |
 | `STRONGHOLD_EXPERIENCE_PROFILE` | 本地 `default`，HTTP 空 | 指定独立档案。HTTP 服务只有指定档案才跨会话共用，和 stdio 分开 |
 | `MCP_TRANSPORT` | `stdio` | `http` = Streamable HTTP |
 | `MCP_HTTP_HOST` / `MCP_HTTP_PORT` | `127.0.0.1` / `8787` | HTTP 传输监听地址 |
@@ -526,6 +528,7 @@ stronghold-mcp/
 │   ├── recorder.js            本地对局记录（STRONGHOLD_RECORD_DIR）
 │   ├── experience.js          按版本保存和读取结算摘要
 │   ├── reflection.js          结算复盘、往局对照和局内提醒
+│   ├── pending-log.js         只保留补复盘需要的本人战报和操作
 │   ├── player-review.js       玩家心得、修正和下局提示
 │   ├── guide.js               stronghold_guide：教程章节 + 本局参考页
 │   ├── guide-notes.js         教程章节（对照源码核实，数字取自 config.json）

@@ -291,13 +291,13 @@ observation 里的所有帧都是「**最后一次收到的**」。因此一个�
 
 用 `g.band { bandId }` 选择。开局和选策略时可参考 `recent_matches`，每条标明 `id`、`version`、`version_label`、`mode` 和 `difficulty`。`worst_round` 取结算掉血最多的回合，缺少结算帧时只对比相邻生命值。第三期上半和下半分别使用 `act3autochess@V3_1` 和 `act3autochess@V3_1_1`。版本投票通过后才按新版本读取记录。
 
-建房、进房、开局及房间待机、确认信息和选择策略时，MCP 自动读取当前档案。同版本内容、模式和难度的最近 3 局按 `settled_at`（Unix 毫秒）倒序排列。`worst_round.enemies` 列出这一回合漏掉最多的两类敌人和数量，有数据时附中文名。`experience.scope` 为 `local`（本机档案）、`shared`（同一 HTTP 登录共用）或 `session`（仅当前会话）。`read_error` 和 `write_error` 给出存取失败的原因。
+建房、进房、开局及房间待机、确认信息和选择策略时，MCP 自动读取当前档案。同版本内容、模式和难度的最近 3 局按 `reviewed_at` 倒序排列，未提交心得时按 `settled_at` 排列。两者均为 Unix 毫秒。`worst_round.enemies` 列出这一回合漏掉最多的两类敌人和数量，有数据时附中文名。`experience.scope` 为 `local`（本机档案）、`shared`（同一 HTTP 登录共用）或 `session`（仅当前会话）。`read_error`、`write_error` 和 `pending_error` 分别给出摘要读取、档案写入和待办恢复的错误。
 
 开局的 `player_reviews` 最多两篇，包含原局 `source`、地图、分队、胜负、适用条件 `when` 和玩家写下的阵容、站位、运营心得。休整时 `player_reminder` 选一篇同分队、相应回合的心得，只在同地图提示站位。文字只供参考，当前的地图、朝向和攻击范围以本局为准。
 
 开局的 `lessons` 最多三条。每条含往局 ID `source`、回合 `round`、具体对象 `subject`（如有）、证据 `finding`、下次建议 `next`、状态 `status` 和出现该情况的局数 `games`。准备阶段的 `lesson_reminders` 最多两条，按当前来敌、手牌、商店、资金和盟约筛选。`now` 给出当前能考虑的选择。阵容和站位仍需按本局决定。
 
-结算时看到 `review_wait` 先等 `m.result`。看到 `review_request` 后由当前玩家读 `stronghold_review`，再提交 `stronghold_submit_review`。这条待办放在增量观察之外，写回成功后停止返回。等待指定事件时，对局结算也会唤醒等待。
+结算时看到 `review_wait` 先等 `m.result`。看到 `review_request` 后按 `match_id` 读 `stronghold_review`，再提交 `stronghold_submit_review`。这条待办放在增量观察之外，写回成功后停止返回。等待指定事件时，对局结算也会唤醒等待。连接时若有 `recovered:true`，先[补完上次的复盘](prompting.md#上次会话提前结束)。`persisted` 表示待办已写入档案。
 
 收到有效 `m.result` 时 MCP 自动生成 `debrief`。该字段随结算事件、结算画面和 `stronghold_review` 返回。`reviewed_rounds` 是有本人休整记录的回合数，`autoplay_rounds` 是发现托管的回合数。`debrief.lessons` 给出本局至多三条行动建议，`debrief.updates` 单列已改善或要重看的经验，`compared_to` 可追溯到用于对比的上一场。没有可验证证据时读 `debrief.note`。具体状态见[自动复盘](prompting.md#结算时自动复盘)。
 
@@ -458,7 +458,7 @@ observe 只带本回合和上一回合的，至多 12 条。每条有递增的 `
 | `fast` | 最近一次决策用的是不是秒算 |
 | `current` | 最近一场跑的：回合、种类、进度 |
 | `lastResult` | 最近一场的结果摘要（不含战报） |
-| `report` | **最近一场战斗的体检复盘**（层数增量、伤害类型分布、伤亡、漏怪），只出现在这里一份 |
+| `report` | 最近一场战斗的层数增量、伤害类型分布、伤亡和漏怪。复盘时可按回合查 `reports`。首领战的 `field_lp_cost` 是该战场消耗的团队生命点数 |
 | `stale` | `current.round` 既不是当前回合也不是上一回合时为 `true`（备战阶段看到上一回合的战斗是正常的） |
 | `stale_reason` | 具体的错位说明 |
 | `declined` | 最近一场**没有接手**的战斗：它跑在本运行器没有的 content set 上，交给服务端模拟 |
