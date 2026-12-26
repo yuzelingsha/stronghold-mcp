@@ -47,21 +47,33 @@
 
 它是**唯一来源**：
 
-- MCP 的工具列表由它生成（每个动作一个 `stronghold_<名字>` 工具）
+- 默认 `compact` 模式通过 `stronghold_action` 发送单个动作。`full` 模式还会为每个动作生成专用工具
 - `stronghold_protocol` 工具返回它
 - 文档与 SDK 的简写都以它为准
 
-调 `stronghold_protocol` 可列出房间、对局和战斗动作。用 `type` 或 `prefix` 可以只看某类动作。
+用 `stronghold_protocol {"prefix":"room."}` 查询房间动作，用 `{"type":"g.move"}` 查询移动参数。向 `stronghold_action` 提交 `type` 和 `fields`，例如 `{"type":"g.buy","fields":{"slot":0}}`。桥接层会分配请求 ID 和展开字段。
+
+建房、加入、开局、准备和申请接管前，MCP 会检查是否已完成[上局复盘](prompting.md#上次会话提前结束)。`sent:false` 表示请求尚未发往游戏服。
 
 | 阶段 | 玩家可见来源 | 提交方式 |
 |---|---|---|
-| 大厅 | `welcome.versions`、`room.modes` | 创建时传 `version` 和可选的 `modeId`。切换用 `room.proposeVersion`，投票用 `room.versionVote` |
+| 大厅 | `welcome.versions`、`room.modes` | `room.create` 必填 `mode`，取 `solo` 或 `coop`。`version` 和 `modeId` 可选。切换用 `room.proposeVersion`，投票用 `room.versionVote` |
+| 房间 | `room.code`、`room.seats` | 非房主用 `room.ready` 传 `{"ready":true}`，房主用 `room.start` 传 `{}` 开局 |
 | INFO_CHECK | `setup.bond_choice.groups`、`setup_revision` | 有分组时可用 `g.bondGroup` 选组，再用 `g.infoReady` 确认。两者均传当前 `setupRevision` |
 | BAND_DRAFT | `band_draft` | 轮到自己时取可选策略的 id，调用 `g.band` |
 | CUSTOM_CHECK | `custom_lineup` | `g.diyBring` 的 `slots` 传已配置且未禁用的槽位 id，空数组表示不带自编 |
+| SP_DRAFT | `sp_draft.cards` | 轮到自己时用 `g.choice` 传卡牌的 `idx`。个人抉择还要传 `choiceId` |
 | PREP | `command`、`command_draft` | `g.command` 传 `effectId` 和一个原样的 `target`。换选用 `g.commandChoice`，传 `choiceId=command_draft.id` 及 `idx` |
 
+选卡回执的 `reply` 是服务端应答，`evidence` 描述可见变化。若只看到 `phase_changed` 或 `pending`，请先观察，避免重复提交。策略来源见 `me.band_decision.source`。
+
+### 休整期批量操作
+
 `stronghold_action_batch` 接收当前休整期的 `rev` 和 1–16 项 `actions`，每项含 `type` 与 `fields`。支持移动、购买、出售、升级、冻结、刷新、穿戴、按房规卸下、使用法术、销毁道具以及最后一步就绪。批内按顺序提交，`steps` 的索引从 0 开始。已接受的步骤不会回滚。`accepted:null` 表示没等到回执，`verified:false` 表示没有从局面确认效果，均需先观察再决定是否重发。
+
+把 `g.refresh` 放在批次末尾。刷新后若还有步骤，批次会因 `shop_changed` 停止。批内 `g.ready` 仅接受 `{"ready":true}` 且必须放在最后。新候选出现、时钟失效或阶段改变也会停止批次。重新观察并取最新 `rev`，只安排尚未执行的步骤。
+
+### Python SDK
 
 在 Python SDK 中查看完整列表可以使用以下代码。
 
@@ -82,7 +94,7 @@ with Agent.connect() as game:
 ['g.newThing', 'Do the new thing; fields: { uid: number, mode: "a"|"b" }.'],
 ```
 
-MCP 工具 `stronghold_g_newThing` 会自动出现，`stronghold_protocol` 会列出它。
+`stronghold_protocol` 会列出新动作，两种模式都能用 `stronghold_action` 发送。只有 `full` 模式会额外注册 `stronghold_g_newThing`。
 Python 侧如果要一个顺手的简写，在 `python/stronghold_agent/actions.py` 的 `ALIASES` 里加一条，
 或在 `Agent` 上加一个方法。**不写简写也能用** —— `game.send("g.newThing", uid=1, mode="a")` 直接可用。
 

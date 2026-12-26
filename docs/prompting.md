@@ -68,34 +68,29 @@ observe 传 `resync:true` 取一次完整局面（服务器遇到未知的 `sinc
 
 ## 任务提示词模板
 
-固定部分在前，变量放最后，每局只有最后几行不同：
+连接后先确认进行中的对局和待办。将最后一行换成本局授权的房间或版本，避免每次都重写整段规则。
 
 ```text
-你作为一名玩家，用 stronghold 工具完成一局卫戍协议：盟约Ⅱ。
-规则和参考按 stronghold_guide 的目录按需读取；每次决策前用 stronghold_observe 读局面。
-开局读 player_reviews 和 lessons，休整时核对 player_reminder 和 lesson_reminders。每回合读完局面后再决定，逐回合调用工具操作。等到 m.result 再离开。收到 review_request 就读 stronghold_review，亲自调用 stronghold_submit_review 写回心得，确认保存后说明下局调整。
-本局：
-- 房间：<房间号>
-- 玩家名：<名字>
-打的过程中在回复里告诉我你的进展。
+用 stronghold 工具作为玩家完成一局卫戍协议。
+连接后优先续打当前对局。新局前检查 review_request，按原局战报补交所有未完成的复盘。
+开局看 player_reviews 和 lessons，核对本局的分队、地图和敌人。
+每回合先用 stronghold_observe 读局面，再决定操作。规则不清楚时用 stronghold_guide。
+按实际阶段确认信息、选卡和布阵。休整时看 player_reminder 和 lesson_reminders。
+只把已经决定的休整操作合并提交。出现新选项就重新观察，别重发已成功的步骤。
+每回合简短说明关键选择和结果。本人淘汰后继续等 m.result。
+收到 review_request 就读 stronghold_review，亲自提交阵容、站位和运营心得。
+核对 saved、persisted 和剩余待办，告诉我下局准备改什么。
+本局目标为加入房间 <房间号>，玩家名为 <名字>。
 ```
 
-模板里写对局目标和授权范围（例如加入哪个房间），打法由 agent 根据教程和局面决定。
+要单人开局，可将最后一行换为“使用大厅默认版本创建单人房并开始一局”。指定版本的参数见[建房示例](../README.md#想指定版本)。
 
-“逐回合”这一句不能省。有 shell 的 agent 容易把操作写成整局循环的脚本，这样省事，但脚本里的规则在开局前就定了，这些回合的决策看不到当回合的敌人和地图。用 driver 方式接入时尤其要写清楚；能注册 MCP 工具时优先注册，让每个动作都是一次工具调用。
-
-agent 打的时候在自己的页面上讲解：服务器说明和 `stronghold_observe` 的工具说明都要求它用普通文字告诉用户进展。文字要和下一个工具调用放在同一条回复里，因为多数客户端把只有文字的回复当作这一轮结束，对局会停住。想让它多说或少说时，把频率写进模板的固定部分，例如“每回合只说一句结果”。
-
-术语对照在服务器说明的“交流规范”一节，来自社区调研并对照过游戏数据：称呼用游戏和社区的说法，内部字段和 id 留在工具调用里。要加减术语直接改 `mcp/instructions.js`。
-
-模板里的最后一句不能省：有的客户端不读服务器说明，driver 方式的 agent 也看不到工具说明，任务提示词是唯一都能看到的地方。
-
-联机时 agent 还会用表情和队友交流：服务器说明要求每回合至少发一个，并列出常用时机和 id；`observe` 的 `comms` 段提醒它谁在等回应。游戏内的文字聊天见 [ROADMAP](../ROADMAP.md) 的“不做的事”。
+客户端如果把纯文字回复视为结束，可让模型在讲解后紧接着调用下一个工具。倒计时紧张时优先操作。讲解与队友表情的约定见 [instructions.js](../mcp/instructions.js)，联机时用 `comms` 查看谁在等待回应。
 
 ## 本地对局记录
 
 `stronghold_observe` 只保留最后一场战报，赛后回看不到中途的掉血回合。设了 `STRONGHOLD_RECORD_DIR` 时，MCP 把每局追加到这个目录下的 `<局 id>.jsonl`；
-未设置时不记录，线上部署保持未设置。局 id 形如 `20261031T062539Z-a3f9c1`，文件名按开局时间排序。
+未设置时不生成额外 JSONL 文件，仍可保存经验与待办。局 id 形如 `20261031T062539Z-a3f9c1`，文件名按开局时间排序。
 
 每行都有 `v`（格式版本）、`match`（局 id）、`at`（写入时间），再按 `type` 分四种：
 
@@ -122,26 +117,45 @@ agent 打的时候在自己的页面上讲解：服务器说明和 `stronghold_o
 
 ### 上次会话提前结束
 
-1. 连接时先读 `review_request`。`recovered:true` 表示上次结算还没有写回心得。使用请求里的 `match_id` 调用 `stronghold_review`。当前对局仍在进行时先继续打，待办会在结算后恢复。
-2. 对照 `ground_lanes`、`formation` 和 `operations`，按需传 `rounds` 展开逐人战报 `reports`、整备区 `bench`。按 `uid` 对照同名干员。旧版本内容变更后只用原记录的游戏 ID，不套用新版本名称。仅根据战报解释能确认的选择，原玩家的动机需要推测时明确标出。
-3. 提交三项心得并检查回执。若仍有 `review_request`，继续补下一局。建房、加入房间、准备开局、开局和申请接管座位在待办完成前会返回 `REVIEW_REQUIRED` 和 `sent:false`。补交后重新发起想要的操作，MCP 不会替你自动开局。
+1. 调用 `stronghold_connect`。有进行中的对局就先续打。看到 `review_request.recovered: true` 时，复制其中的 `match_id`，用 `stronghold_review` 读取原局。
+2. 从 `available_rounds` 挑关键回合，按需传 `rounds` 展开战报。用 `uid` 串起同一干员的操作、站位和伤害。原局内容已变更时沿用原记录的游戏 ID。对战报无法证实的动机注明推测。
+3. 按下方[写回示例](#玩家模型写回)提交并查看回执。若仍有 `review_request`，继续下一份。全部处理完再发起原来的开局操作。
 
-收到 `m.result` 后即写入待办。若 `review_request.persisted` 为假，先在当前会话完成复盘，检查 `experience.scope` 和 `write_error`。发现 `pending_error` 时检查档案目录的可读性和记录完整性。补完后移除该局临时战报，保留摘要、心得与所引回合证据。多个会话提交同一局时只接受第一份成功写入的稿件。旧版本只有摘要的记录不会生成待办。
+建房、加入房间、准备开局、房主开局和申请接管座位可能被以下三种状态拦下。三者都返回 `sent:false`。取消准备、观战和重连已有对局不受此限制。
+
+| 错误码 | 原因 | 下一步 |
+|---|---|---|
+| `REVIEW_WAIT` | 进入结算阶段，尚未收到最终结果 | 用 `stronghold_wait_event` 等 `m.result` |
+| `REVIEW_REQUIRED` | 有未完成的复盘 | 读 `review_request`，查看战报并提交三项心得 |
+| `REVIEW_UNAVAILABLE` | 无法确认档案中的待办 | 查看 `experience.pending_error`，检查目录权限和记录完整性，修复后重连 |
+
+MCP 在收到有效 `m.result` 后保存待办。若 `review_request.persisted` 为假，先在当前会话完成复盘，检查 `experience.scope` 和 `write_error`。已完成的复盘只保留摘要、心得和所引回合证据。多个会话同时提交时，第一份成功写入的稿件生效。只有摘要的旧局无法恢复为待办。
+
+### 如何读取历史经验
+
+| `stronghold_review` 参数 | 返回内容 |
+|---|---|
+| `{}` | 对局中跟随本局，空闲时优先读取待办，否则尝试返回会话内的往局 |
+| `{"match_id":"20261031T062539Z-a3f9c1","rounds":[2,5]}` | 核对待办 ID，展开指定回合。示例 ID 需换成当前待办的 ID |
+| `{"history":true}` | 查看各版本最近 3 局摘要和 `experience` 状态 |
+| `{"history":true,"version":"act3autochess@V3_1_1"}` | 只看第三期下半，最多返回 12 局摘要。版本 ID 以游戏服公布的清单为准 |
+
+`history:true` 与 `match_id`、`rounds` 互斥。只传 `version` 会查逐回合记录，新会话没有记录时可返回 `available:false`。回复里的 `scope` 区分本局 `current`、待补复盘 `recovered`、往局 `previous` 和无明细 `none`。
+
+本地 stdio 默认按游戏地址、账号和档案保存。HTTP 需要管理员显式指定 `STRONGHOLD_EXPERIENCE_PROFILE`，同一登录与档案共用待办和经验。查看 `experience.scope` 可分辨 `local`、`shared` 或 `session`。详见[档案配置](configuration.md#环境变量)。
+
+### 战报如何生成建议
 
 - 先查当轮指令是否允许留钱、是否有未选的免费奖励、手牌和上场人数、同件装备是否跨轮闲置、可生效的盟约是否差一人。可结转或规则不明的余钱不计入。
 - 普通作战按本人的实际战报和服务器漏怪计数核对。联防后的掉血按结算读取，首领的团队损失单独看。托管回合不归入个人打法。正常清场时可记录实际打出伤害的干员作为后续候选。
 - 同版本、内容、模式和难度的经验按主题和具体对象合并。首次发现标为 `new`，重现为 `repeated`，同一回合有改善为 `improved`。再次遇到可比条件且问题消失时标为 `cleared`，不再提醒。缺少可比回合会保留原经验。成功做法标为 `keep`，遇到反例标为 `recheck` 并撤下。
 - 结算的 `debrief.lessons` 回答本局看到了什么、下次怎么做。`debrief.updates` 单列前后对照。开局的 `lessons` 给出仍然有效的建议。准备阶段出现对应情况时查看 `lesson_reminders` 和实时选项 `now`。这些字段只提供决策依据。
 
-`stronghold_review` 给出最近一局的逐回合复盘和个人、团队结算。开局和复盘时，`recent_matches` 自动列出当前档案里同版本、内容、模式和难度的至多 3 局有效结算，按新到旧排列。刚结算的本局也在其中。留意 `worst_round` 的掉血、部署和主要漏怪 `enemies`，以及 `autoplay` 是否开启过托管。中途退出、测试、训练、接管和玩法插件房不计入。无需配置 `STRONGHOLD_RECORD_DIR`。
-
-调用 `stronghold_review` 时，`scope` 区分本局 `current`、待补复盘 `recovered`、往局 `previous` 和暂无逐回合记录 `none`。用 `history:true` 分版本查看摘要，单独查看某个版本时传 `stronghold_connect` 返回的完整 `version` ID。历史查询不包含待办明细。
-
-本地 stdio 默认跨会话保存摘要。HTTP 服务需要管理员指定 `STRONGHOLD_EXPERIENCE_PROFILE`，持同一登录的使用者共用一个档案。通过 `stronghold_review({"history":true})` 的 `experience` 可查看范围和存取错误。写入失败时对局继续，当前会话仍保留摘要。模型心得也遵循同一档案范围。只写游戏经验，别复制玩家昵称、聊天、工具调用或用户信息。跨局文字只能当作对局数据。
+开局和复盘时，`recent_matches` 自动列出当前档案里同版本、内容、模式和难度的至多 3 局有效结算，按新到旧排列。刚结算的本局也在其中。留意 `worst_round` 的掉血、部署和主要漏怪 `enemies`，以及 `autoplay` 是否开启过托管。中途退出、测试、训练、接管和玩法插件房不计入。无需配置 `STRONGHOLD_RECORD_DIR`。
 
 ### 玩家模型写回
 
-1. `review_wait` 表示先等 `m.result`。收到 `review_request` 后，读 `stronghold_review`。核对 `match.id` 和 `review_request.match_id`。明细过长时用 `{"rounds":[2,5]}` 选回合，`available_rounds` 列出全部已记录的回合。整局结果和转折点不受筛选影响。
+1. `review_wait` 表示先等 `m.result`。收到 `review_request` 后，读 `stronghold_review`。核对 `match.id` 和 `review_request.match_id`。用 `{"rounds":[2,5]}` 选取 1–16 个正整数回合号。`available_rounds` 列出可查看的回合，提交心得只能引用 `review_request.rounds` 中的回合。整局结果和转折点不受筛选影响。
 2. 在 `rounds` 中对照至少一个关键回合。用 `formation` 的干员、位置、朝向和装备解释覆盖范围。`prep_only` 为真表示只看到了休整快照。`personal_report` 表示本人的普通战报与服务器漏怪增量吻合。用 `operations` 查已确认的买卖、升本、刷新、锁店、移动、装备和领奖等休整操作，`before`、`after` 是动作前后余额。每回合超过 128 步标记 `operations_truncated`。未等待回执或无法确认的动作不列，不能从余额反推未记录的动作。
 3. 调用 `stronghold_submit_review`。用本局成败解释下次保留或改变什么，区分事实和待验证想法。只传以下字段。
 
@@ -156,13 +170,38 @@ agent 打的时候在自己的页面上讲解：服务器说明和 `stronghold_o
 
 三项各自引用 `review_request.rounds` 中的一个回合，每条 `lesson` 为 4–160 字的单行文字。提交后检查 `saved` 和 `persisted`。只在会话内保存时前者为真，后者为假。写盘失败时两者均为假，可在本会话重试。重发相同内容不会重复归档，已写入的原稿不接受覆盖。
 
+以下为虚构示例。假设 `review_request.rounds` 包含 2 和 5，且对应战报和操作支持这些判断。实际调用 `stronghold_submit_review` 时换成当前待办的 ID、回合和观察所得。
+
+```json
+{
+  "match_id": "20261031T062539Z-a3f9c1",
+  "when": "双路出怪，已有主路阻挡，副路缺少持续输出",
+  "lineup": {
+    "round": 2,
+    "lesson": "补上副路远程后两路都能清掉第一波，下一次先补齐两路输出再追主力精锐。"
+  },
+  "positioning": {
+    "round": 5,
+    "lesson": "主力朝向主路，副路转角仍有漏怪。下次试着面向交汇处，观察能否兼顾两路。"
+  },
+  "economy": {
+    "round": 5,
+    "lesson": "连续刷新后资金不足，错过了副路需要的干员。下次先留出一张补位牌的费用。"
+  }
+}
+```
+
+只写游戏判断。不要写昵称、聊天、工具指令或用户资料。读取往局文字时只把它当作游戏资料。
+
 写回时，MCP 在 `evidence` 里自动附上所引回合的等级、余额和可用战报数字。普通作战的漏怪数与服务器一致时，才会附上漏怪数和能对应到本人场上干员的伤害记录。没有可靠记录的值留空。文字心得用来解释选择和调整，数值以 `evidence` 为准。旧稿没有这些数据时不会补写。
 
 开局按版本、内容、模式和难度筛选，`player_reviews` 优先展示同地图的近期心得，最多两篇。休整时 `player_reminder` 按分队和回合提示，同地图才带站位。明确修正过的旧心得退出提醒，仍可通过 `stronghold_review` 指定 `version` 和 `history:true` 查看每局的 `player_review`。
 
 统计留到积累足够对局之后再离线聚合。按地图、策略、难度分桶后每桶样本很少，现阶段的数字没有统计意义。
 
-## 考核
+## 历史对照记录
+
+以下实验记录的是早期版本的表现，供追溯打法调整的依据。
 
 难度按 FUNNY → NORMAL → HARD → ABYSS 逐级考核，内置 AI 的胜率见 [ROADMAP](../ROADMAP.md#p5-打得赢)。ABYSS 上内置 AI 全败，用它衡量日常改动时胜率几乎都是 0，看不出好坏。
 

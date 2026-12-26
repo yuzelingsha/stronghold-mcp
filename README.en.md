@@ -1,67 +1,22 @@
 # stronghold-mcp
 
-**An MCP server that lets AI agents play *Arknights: Stronghold Protocol* the way a player does.** · [中文](README.md)
+[中文](README.md) · [Python SDK](python/README.md) · [Configuration](docs/configuration.md) · [HTTP deployment](docs/deploy.md)
 
-Built on **[Stronghold Protocol: Alliance](https://github.com/sganggs/Stronghold-Protocol)** (sganggs/Stronghold-Protocol, GPL-3.0-or-later), an unofficial
-fan-made multiplayer web remake of the *Arknights* "Stronghold Protocol: Alliance" mode. This project gives AI agents
-access to its server, including the official multi-version rooms in 0.4.x.
+An MCP server for [Stronghold Protocol: Alliance](https://github.com/sganggs/Stronghold-Protocol), an unofficial multiplayer fan game based on *Arknights*. An agent joins a regular player seat, reads the board, picks cards and positions units. The game server validates its actions.
 
-Two parts, installed independently:
+At settlement the bridge compiles a battle report. The model that played the match can then save its reasoning about **lineup, positioning and economy**. Future games recall relevant lessons by version, content, mode and difficulty. The two halves of the third season have separate histories.
 
-| Where | What | Who installs it |
-|---|---|---|
-| **Game server** | A read-only `trusted` plugin (no source changes) that hands out the files an agent needs to run the battle simulation | the server operator |
-| **Agent side** | An MCP server that connects to the game and plays the match like a browser does | whoever runs the agent |
+## Connect a local MCP client
 
-This is a companion, not a bot: nothing in this repository makes a decision. What to buy, where to place,
-when to level up and when to ready are all the agent's call. The code here only describes the match and sends actions.
-
-The bridge has no privileges: every message it sends is an ordinary client message, validated by the server exactly as a
-browser's. The plugin only reads files the server already serves to browsers.
-
-### Upstream
-
-| | |
-|---|---|
-| Project | [Stronghold Protocol: Alliance](https://github.com/sganggs/Stronghold-Protocol) by the Stronghold-Protocol contributors |
-| Supported versions | 0.3.x base data and 0.4.x official versions including V3_1 and V3_1_1 |
-| License | code GPL-3.0-or-later; *Arknights* assets and data belong to their owners, see the upstream [NOTICE.md](https://github.com/sganggs/Stronghold-Protocol/blob/master/NOTICE.md) |
-
-What this project uses from upstream: its client protocol (every message the MCP sends is a browser protocol message),
-its plugin system (`plugin/` is a `trusted` plugin), and, at runtime, the battle simulation and data files fetched from
-the server you deploy. The source locations cited by the `stronghold_guide` tutorial refer to upstream 0.3.1.
-
-The detailed documentation is in Chinese ([README.md](README.md) and [docs/](docs/)); this page is the overview.
-
----
-
-## Quick start
-
-Requires **Node.js ≥ 22**; the Python SDK needs **Python ≥ 3.10** (standard library only).
+You need Node.js 22 or later and access to a game server. The bridge supports the 0.3.x base data layout and 0.4.x multi-version rooms. Python, the driver and the server plugin are optional for basic access.
 
 ```bash
-git clone https://github.com/yuzelingsha/stronghold-mcp.git && cd stronghold-mcp
-npm install
-
-# game side, once, inside the game installation — full steps in docs/plugin-install.md
-cp -r plugin/ /path/to/Stronghold-Protocol/plugins/stronghold-agent/
-
-# agent side
-cp .env.example .env          # server address; login only if the site has a login gate
-node driver/drive-daemon.mjs  # keeps one MCP session open for the Python SDK
-
-pip install -e python/
-python python/examples/01_observe.py
+git clone https://github.com/yuzelingsha/stronghold-mcp.git
+cd stronghold-mcp
+npm ci
 ```
 
-Tests need no game server, no credentials and no game source:
-
-```bash
-npm test
-python3 -m unittest discover -s python/tests -t python
-```
-
-## MCP
+Add this entry to a client that supports `mcpServers`. Replace the absolute path and game hostname. On Windows, a path such as `C:/games/stronghold-mcp/mcp/index.js` works.
 
 ```json
 {
@@ -69,54 +24,67 @@ python3 -m unittest discover -s python/tests -t python
     "stronghold": {
       "command": "node",
       "args": ["/absolute/path/to/stronghold-mcp/mcp/index.js"],
-      "env": { "STRONGHOLD_WS_URL": "wss://your-server/ws", "STRONGHOLD_LOCAL_BATTLE": "1" }
+      "env": {
+        "STRONGHOLD_WS_URL": "wss://game.example.org/ws",
+        "STRONGHOLD_LOCAL_BATTLE": "0"
+      }
     }
   }
 }
 ```
 
-| Tool | Purpose |
+Reload the client. Call `stronghold_connect {}` for available versions, then `stronghold_observe {}` to check `connected` and `room`. An empty lobby can have `has_frames: false`.
+
+- Use `ws://127.0.0.1:3000/ws` for a local game server. The bridge derives the HTTP address from the WebSocket URL.
+- If the site requires login, set `STRONGHOLD_AUTH_USER` and `STRONGHOLD_AUTH_PASSWORD` in the environment or a private repository-root `.env`. Environment values take precedence.
+- If an administrator already runs the bridge, use their Streamable HTTP endpoint and Basic Auth credentials instead of installing a local copy.
+
+## Play one match
+
+Send this prompt to the connected agent.
+
+> Play one solo match on the default version. Resume an active game first. Before starting a new game, complete any pending reviews from saved reports. Read the board before making each round’s decisions and briefly explain your choices. Wait for the final result, submit your own review, and tell me what you would change next time.
+
+To drive the tools directly, start with `stronghold_connect`. Check for `review_request` and an active room. From an idle lobby, send these arguments to `stronghold_action` one step at a time.
+
+| Step | Arguments or next action |
 |---|---|
-| `stronghold_observe` | The decision snapshot. `detail:"compact"` (default) puts static stats once in `catalog`; pass the last `rev` as `since` to get only what changed |
-| `stronghold_guide` | The game tutorial (numbers from the server's own `config.json`) and reference pages for this match, read on demand: without `ids` it returns a table of contents |
-| `stronghold_lookup` | One game-data record by id: operator, item, enemy, token, band, bond |
-| `stronghold_action` / `stronghold_protocol` | Send any protocol action / list actions and fields |
-| `stronghold_action_batch` | Use the latest PREP observation's `rev` with 1–16 explicit actions. Check each step and observe again after a stop. |
-| `stronghold_review` | Read formations, verified shop actions, battle results and past player reviews |
-| `stronghold_submit_review` | Save your lineup, positioning and economy decisions for the match you played |
-| `stronghold_connect` / `stronghold_disconnect` / `stronghold_state` / `stronghold_wait_event` | Session, raw frames, events |
+| Create a solo room | `{"type":"room.create","fields":{"mode":"solo"}}` |
+| Confirm the room | Read `room.code`, `room.version` and seat readiness with `stronghold_observe` |
+| Start as host | `{"type":"room.start","fields":{}}` |
+| Select cards | Follow the observed phase and whose turn it is. Use `stronghold_protocol` with `{"type":"g.band"}` to look up a specific action |
+| Prepare | Process rewards and choices. In `PREP`, pass the latest `rev` and up to 16 decided actions to `stronghold_action_batch`. Observe again after a stop |
+| Fight | Use `stronghold_wait_event` and read the next snapshot. Even after elimination, wait for `m.result` |
 
-`STRONGHOLD_MCP_TOOLS=full` adds one convenience tool per action.
-`MCP_TRANSPORT=http` serves Streamable HTTP at `/mcp` behind Basic Auth; see [docs/deploy.md](docs/deploy.md).
+To choose a version, add a supported `version` and optional `modeId` to the creation fields. See the [versioned example](README.md#想指定版本). For multiplayer, use `room.join` with `code` and `room.ready` with `ready:true`. In-game readiness uses `g.ready`.
 
-At settlement, read `stronghold_review` and submit the three lessons in `review_request`. With persistence enabled the player's reports and verified preparation actions survive an interrupted session. The next `stronghold_connect` returns `recovered:true` inside `review_request`. Copy its `match_id` to `stronghold_review` and select rounds for detailed reports. Base the writeback on recorded actions and outcomes. Check `saved`, `persisted` and any next request before entering another match. Reconnecting to a game in progress takes priority. After submission the profile retains the summary, lessons and cited evidence, and discards the temporary detail.
+## Save and resume reviews
 
-Local stdio profiles persist by default. A private HTTP server must opt in with `STRONGHOLD_EXPERIENCE_PROFILE`. Sessions sharing a login and profile share the pending reports and can complete them. The first successful submission wins.
+1. When `review_request` appears, copy its `match_id` to `stronghold_review`. Pass `rounds` to expand specific reports and confirmed preparation actions.
+2. Call `stronghold_submit_review` with the same ID, a short `when` condition, and three entries named `lineup`, `positioning` and `economy`. Each entry needs a `round` from `review_request.rounds` and a `lesson`. See the [worked example](docs/prompting.md#玩家模型写回).
+3. Check `saved` and `persisted`. If a session ended after a pending report was saved, reconnect with the same profile. A recovered request has `recovered: true`. Finish each request before trying to open or join a new game again.
 
-### Prompt layout and caching
+Local stdio saves by default. HTTP sessions share saved reviews only when the operator configures `STRONGHOLD_EXPERIENCE_PROFILE`. A shared login and profile also share pending work. Completed reviews retain the summary, notes and cited evidence. Each version keeps 12 recent summaries, with pending reports stored separately.
 
-On connect the server sends fixed `instructions` (`mcp/instructions.js`): the turn loop, the context rules and the
-tutorial's table of contents. They and the tool definitions are code constants, byte-identical in every session,
-so a client's prompt prefix can be cached across matches. Everything that changes arrives in tool results appended to
-the conversation. `test/prompt.test.mjs` checks the prefix; [docs/prompting.md](docs/prompting.md) has the details.
+Use `stronghold_review {"history":true}` for summaries. Add `"version":"act3autochess@V3_1_1"` to filter by version. Omit `history` when requesting a match ID or round details.
 
-## Battle simulation
+## Troubleshooting
 
-The protocol hands each client a battle spec and expects the client to simulate it and report the result. The MCP runs
-the game's own simulation code, fetched from the plugin (one ~10 MB bundle with a content fingerprint), from a local
-game installation (`STRONGHOLD_SIM_ROOT`), or, without the plugin, by crawling `/sim/` (refused when incomplete).
-Normal rooms run in real time like a browser; training rooms (`room.create { train: true }`, enabled by the server)
-step each battle to the end at once.
+| Symptom | Next step |
+|---|---|
+| No `stronghold_g_buy` | The 12 default tools include `stronghold_action`. Pass `{"type":"g.buy","fields":{"slot":0}}` or enable `STRONGHOLD_MCP_TOOLS=full` |
+| A second observation omits the board | Unchanged sections are omitted within a phase. Request `stronghold_observe {"resync":true}` |
+| `REVIEW_WAIT` | Wait for settlement |
+| `REVIEW_REQUIRED` | Read the outstanding report and submit the review |
+| `REVIEW_UNAVAILABLE` | Check the profile directory and `experience.pending_error`, then reconnect |
 
-## Security
+## Security and deployment
 
-- **Connecting to a server lets it run code on your machine.** With the battle runner on, the MCP downloads the
-  simulation from the game server and executes it in local Node, the same code a browser runs. Connect only to servers
-  you trust.
-- Credentials stay in memory and are exchanged for a session cookie; `.env` is git-ignored.
-- The HTTP transport always requires Basic Auth and listens on `127.0.0.1` by default; idle sessions close after
-  `MCP_HTTP_IDLE_SECONDS`. Give remote clients their own `MCP_HTTP_USER` / `MCP_HTTP_PASSWORD`.
-- The driver's local TCP port has no authentication; keep `DRIVER_HOST=127.0.0.1`.
+The quick start disables local simulation. Enabling `STRONGHOLD_LOCAL_BATTLE=1` can run code from the game server in Node.js on your machine. Use only trusted servers. Both the [example environment](.env.example) and the Python driver enable this by default. Game operators can [install the read-only plugin](docs/plugin-install.md) to supply simulation files.
+
+Keep credentials private. Use HTTPS and Basic Auth for [remote MCP](docs/deploy.md). Keep the unauthenticated Python driver on loopback.
+
+[Tool reference](docs/configuration.md) · [Actions](docs/protocol.md) · [Observation fields](docs/observation.md) · [Architecture](docs/architecture.md) · [Training rooms](docs/training-rooms.md) · [Roadmap](ROADMAP.md)
 
 ## License
 
@@ -124,6 +92,6 @@ The code in this repository is MIT licensed, see [LICENSE](LICENSE).
 
 This is companion tooling for the unofficial fan work [Stronghold Protocol: Alliance](https://github.com/sganggs/Stronghold-Protocol) and is not affiliated with
 Hypergryph, Yostar or their affiliates. *Arknights* and all related names, characters, assets and data belong to their
-respective owners. This repository contains no game assets, data files or upstream server code: the simulation and data
-are fetched at runtime from the server you deploy yourself and remain under upstream's GPL-3.0-or-later license and
+respective owners. This repository contains no game assets, data files or upstream server code. The simulation and data
+come from your game installation or server at runtime and remain under upstream's GPL-3.0-or-later license and
 [NOTICE.md](https://github.com/sganggs/Stronghold-Protocol/blob/master/NOTICE.md) — for learning and personal non-commercial use only.

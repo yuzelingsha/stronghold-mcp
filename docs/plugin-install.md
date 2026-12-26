@@ -24,7 +24,7 @@
 
 插件把这两件事一次解决：给出**确切文件清单** + **内容指纹** + **一次拿到全部源码**。
 
-没有插件也能用（MCP 会退化成爬 `/sim/`），但那条路**必然不完整** —— 模拟的内容模块是用计算式动态 import 加载的（`import(path)`、`` import(`./ops/${file}`) ``），静态爬虫跟不到。所以 MCP 在爬取路径下会**检测到缺失并拒绝运行**，而不是给你一个看起来合理、实际错误的战斗结果。
+基础连接和观察无需安装插件。启用本地模拟且没有本地游戏安装时，MCP 可尝试从 `/sim/` 解析依赖。静态解析可能漏掉动态导入的模块，检测到缺失时会拒绝运行。
 
 ---
 
@@ -32,10 +32,11 @@
 
 ### 1. 放进插件目录
 
-把本文件夹复制成游戏安装目录下的 `plugins/stronghold-agent/`：
+从 stronghold-mcp 仓库根目录执行。先把示例路径换成游戏安装目录，升级时也直接复制目录内容，避免多套一层 `plugin/`。
 
 ```bash
-cp -r plugin/ /path/to/Stronghold-Protocol/plugins/stronghold-agent/
+mkdir -p /path/to/Stronghold-Protocol/plugins/stronghold-agent
+cp -R plugin/. /path/to/Stronghold-Protocol/plugins/stronghold-agent/
 ```
 
 ### 2. 检查
@@ -69,7 +70,7 @@ except FileNotFoundError:
     cfg = {}
 cfg.setdefault('trusted', {})['stronghold-agent'] = sys.argv[1]
 json.dump(cfg, open(path, 'w'), indent=2)
-print(open(path).read())
+print('Updated stronghold-agent in', path)
 PY
 ```
 
@@ -95,7 +96,7 @@ curl -s localhost:3000/healthz | grep -o '"plugins":[0-9]*'
 curl -s 'localhost:3000/x/stronghold-agent/manifest' | head -c 200
 ```
 
-看到 `ok: true` 和文件清单就成了。
+看到 `ok: true` 和文件清单，说明基础模拟接口可用。多版本房间还要确认反向代理放行 `/cs/`、`/data/versions/` 和 `/data.js`。进房后看 `room.seats[].content_status`，遇到 `content_error` 时检查相应版本的资源请求。
 
 ---
 
