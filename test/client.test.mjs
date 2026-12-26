@@ -267,7 +267,7 @@ describe('StrongholdClient', () => {
     await seat.close();
   });
 
-  it('keeps what passed by across a resync and a closed room, and ends a scout with the prep', async () => {
+  it('keeps emotes across a resync, clears them on room closure and ends a scout with prep', async () => {
     const seat = new StrongholdClient({ wsUrl: server.url, name: 'Log' });
     await seat.connect();
     await settle();
@@ -283,12 +283,16 @@ describe('StrongholdClient', () => {
     assert.equal(seat.snapshot().last['m.field'], undefined);
 
     await seat.rename('Log2');
+    const replayed = seat.snapshot().messages;
+    assert.deepEqual(replayed.map((m) => m.frame.t), ['m.emote']);
+    assert.equal(replayed[0].round, server.state.round);
+
     server.push({ t: 'room.closed', reason: 'kicked' });
     await settle();
     const { messages } = seat.snapshot();
-    assert.deepEqual(messages.map((m) => m.frame.t), ['m.emote', 'room.closed']);
-    assert.ok(messages[0].id < messages[1].id);
-    assert.equal(messages[0].round, server.state.round);
+    assert.deepEqual(messages.map((m) => m.frame.t), ['room.closed']);
+    assert.equal(messages[0].frame.reason, 'kicked');
+    assert.ok(replayed[0].id < messages[0].id);
     await seat.close();
   });
 
